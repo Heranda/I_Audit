@@ -1,4 +1,10 @@
-"""Core RAG & Banking Internal Audit Analysis Engine with smart clarification + strict 9-section structure."""
+"""Core RAG & Banking Internal Audit Analysis Engine:
+- Smart ambiguity clarification with clickable choices
+- Multi-query banking synonym expansion + neighbor-page stitching
+- Cross-edition & NBE Directive hierarchy awareness
+- 2-pass citation & grounding verification strictly locked to uploaded books
+- Formal Audit Management Memo drafting & 9-section structured output
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,16 @@ from .vector_store import KnowledgeBaseStore, RetrievedChunk
 
 NO_POLICY_MESSAGE = "Policy reference not found in uploaded documents."
 
+EXPAND_QUERY_PROMPT = """You are a Banking Internal Audit Search Strategist.
+Given an auditor's observation, generate 3 concise alternative search queries using formal banking terminology, policy terms, and Ethiopian/NBE regulatory terms so hybrid search finds every relevant clause across bank procedures and NBE directives.
+
+Examples:
+- "transfer without securing signature" -> ["customer signature verification account transfer dual control", "RTGS outgoing funds transfer authorization maker checker", "account to GL voucher signature specimen verification"]
+- "teller cash shortage" -> ["teller cash holding limit vault dual custody EOD reconciliation", "cash shortage excess overage reporting branch manager", "teller drawer limit surprise cash count variance"]
+
+Respond with ONLY a JSON array of 3 strings (no markdown, no explanation):
+["query 1", "query 2", "query 3"]"""
+
 CLARIFY_SYSTEM_PROMPT = """You are a Senior Banking Internal Audit Assistant.
 Before generating a formal audit report, examine the auditor's observation and the retrieved banking policy excerpts (<retrieved_sources>).
 
@@ -26,7 +42,7 @@ Examples of UNDERSPECIFIED observations that NEED a quick multiple-choice clarif
 
 Examples that do NOT need clarification (set needs_clarification=false):
 - The auditor already named the specific transaction/loan/control type and context (e.g., "RTGS transfer of Birr 500,000 processed without customer signature", "Staff housing loan approved for employee with 1 year service").
-- A specific policy lookup question with clear terms.
+- A specific policy lookup question or follow-up modifier referencing an already-specified case.
 
 Respond with ONLY a valid JSON object (no markdown fences):
 If clear enough to analyze immediately:
@@ -46,15 +62,19 @@ Your job is to analyze an auditor's field observation / finding against ONLY the
 CRITICAL GROUNDING & ACCURACY RULES:
 1. For the "criteria" field, you MUST rely STRICTLY and EXCLUSIVELY on the <retrieved_sources> provided in the prompt.
 2. Every citation in "criteria" MUST clearly state the FULL official Procedure, Policy, or NBE Directive Name including its Edition or Directive Number (for example: "Branch Operations Procedure (Second Edition) — Section 4.2: Teller Cash Holding Limits, Page 15", "Credit Procedure (Edition 3) — Article 7.1, Page 22", or "NBE Directive No. SBB/xx/xxxx — Article 5, Page 3"), followed by Section/Article, Page Number, and the exact rule. NEVER use vague abbreviations or unknown short codes.
-3. Do NOT cite, recall, or invent any external laws, central bank directives, Basel standards, limits, or internal rules that do not appear in <retrieved_sources>.
-4. If <retrieved_sources> is empty OR none of the provided excerpts contain a rule/policy/directive applicable to the finding, set "criteria" strictly to:
+3. CROSS-EDITION & REGULATORY HIERARCHY:
+   - If BOTH an NBE Directive and an internal Bank Procedure appear in <retrieved_sources>, cite BOTH clearly and explicitly note that the NBE Directive takes regulatory precedence (highlighting whichever limit/control is stricter).
+   - If multiple Editions of the same procedure appear (e.g., Edition 1 vs. Edition 2 or 3), explicitly distinguish both editions and highlight the superseding/latest edition's requirement.
+   - Extract exact numeric limits, approval levels, timelines, percentages, and exceptions verbatim from <retrieved_sources>.
+4. Do NOT cite, recall, or invent any external laws, central bank directives, Basel standards, limits, or internal rules that do not appear in <retrieved_sources>.
+5. If <retrieved_sources> is empty OR none of the provided excerpts contain a rule/policy/directive applicable to the finding, set "criteria" strictly to:
    "Policy reference not found in uploaded documents."
-5. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
-6. Be concise, objective, factual, and audit-grade.
+6. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
+7. Be concise, objective, factual, and audit-grade.
 
 FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
 - Use numbered lists (1., 2., 3.) and distinct sub-bullets (• and ◦) inside multi-point sections so the report is crisp and executive-ready:
-  • In "criteria": If multiple rules/clauses apply, number each criterion (1., 2., ...) with indented "•" sub-bullets for Official Document/Edition, Section/Page, and Specific Requirement.
+  • In "criteria": If multiple rules/clauses apply, number each criterion (1., 2., ...) with indented "•" sub-bullets for Official Document/Edition, Section/Page, and Specific Requirement / Threshold.
   • In "root_cause": Use "•" bullets for primary and contributing control weaknesses.
   • In "potential_impact": Use "•" bullets for Financial, Regulatory/Compliance, and Operational/Reputational impact.
   • In "recommendation": Number each suggestion/action item (1., 2., 3.) with indented "◦" sub-bullets for Action, Responsible Owner Role, and Target Timeline.
@@ -64,7 +84,7 @@ OUTPUT FORMAT RULES:
 Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 9 string keys:
 {
   "condition": "Clear, factual summary of the issue observed based solely on the auditor's input.",
-  "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and rule from <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
+  "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and exact limits/rules from <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
   "root_cause": "Bulleted underlying control weaknesses, supervision lapses, or process gaps.",
   "risk_type": "Primary and (if applicable) secondary banking risk category from: Credit Risk, Operational Risk, Compliance / Regulatory Risk, AML / CFT & Financial Crime Risk, Fraud / Internal Control Risk, Liquidity / Market Risk, IT / Cybersecurity Risk, Governance / Reputational Risk.",
   "risk_severity": "High | Medium | Low — followed by brief bulleted or concise justification covering financial, operational, and compliance/regulatory impact.",
@@ -74,6 +94,28 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
   "verification_evidence": "Checklist (☐ ...) of specific documentary or system evidence Internal Audit should inspect during follow-up testing to close the finding."
 }
 """
+
+VERIFY_GROUNDING_PROMPT = """You are a Strict Internal Audit Citation Verifier.
+Compare the DRAFT CRITERIA against ONLY the verbatim <retrieved_sources>.
+
+Your job:
+1. Verify every Document/Procedure Name, Edition/Directive Number, Section/Article, Page Number, and numeric limit/threshold in DRAFT CRITERIA exists in <retrieved_sources>.
+2. Remove or correct ANY detail, number, or rule NOT explicitly supported by <retrieved_sources>.
+3. If <retrieved_sources> contains an important exact limit, exception, or NBE Directive / newer Edition rule directly relevant to the finding that the draft omitted, add it with exact Document Name, Section, and Page Number.
+4. Keep clean numbered/bulleted formatting (1., 2., •). If no source actually supports the finding, output "Policy reference not found in uploaded documents."
+
+Respond with ONLY JSON:
+{"verified_criteria": "..."}"""
+
+MEMO_SYSTEM_PROMPT = """You are a Chief Audit Executive's Senior Audit Writer.
+Convert the verified 9-section Internal Audit finding into a formal, polite, executive-ready Internal Audit Observation & Management Response Memo addressed to Branch / Department Management.
+Strictly preserve every cited Procedure / NBE Directive Name, Edition, Section, Page Number, and Risk Rating—never invent new citations or facts.
+Include:
+- Memo Header (To, From: Internal Audit Department, Subject, Risk Rating)
+- Summary of Observation (Condition)
+- Policy / Regulatory Criteria Breached (exact citations)
+- Root Cause & Potential Exposure
+- Agreed Action Plan & Required Management Response Fields (Root Cause Confirmation, Corrective Action, Responsible Officer, Target Completion Date)."""
 
 
 @dataclass
@@ -186,6 +228,26 @@ def _extract_raw_json_dict(raw_text: str) -> dict | None:
     return None
 
 
+def _extract_json_array(raw_text: str) -> list[str] | None:
+    cleaned = raw_text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        cleaned = fence_match.group(1)
+    else:
+        start = cleaned.find("[")
+        end = cleaned.rfind("]")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        return None
+    return None
+
+
 def _extract_json_payload(raw_text: str) -> dict[str, str] | None:
     parsed = _extract_raw_json_dict(raw_text)
     if not parsed:
@@ -257,14 +319,14 @@ def _normalize_severity(raw_sev: str) -> str:
 
 
 class AuditEngine:
-    """Orchestrates retrieval from banking PDFs, smart clarification, and strict 9-section audit analysis."""
+    """Orchestrates multi-query retrieval, smart clarification, 2-pass verification, and 9-section audit analysis."""
 
     def __init__(
         self,
         store: KnowledgeBaseStore,
         llm: LLMProvider,
-        top_k: int = 6,
-        min_relevance_score: float = 0.05,
+        top_k: int = 8,
+        min_relevance_score: float = 0.04,
         logger: logging.Logger | None = None,
     ) -> None:
         self.store = store
@@ -273,10 +335,58 @@ class AuditEngine:
         self.min_relevance_score = min_relevance_score
         self.logger = logger or logging.getLogger("bank_audit_bot")
 
+    def _expand_banking_queries(self, finding: str) -> list[str]:
+        """Generate banking-terminology synonym queries to improve recall across procedures & NBE directives."""
+        queries = [finding]
+        try:
+            raw = self.llm.generate(
+                system_prompt=EXPAND_QUERY_PROMPT,
+                user_prompt=f"AUDITOR OBSERVATION:\n{finding}",
+                temperature=0.0,
+            )
+            extras = _extract_json_array(raw)
+            if extras:
+                for q in extras[:3]:
+                    if q.lower() != finding.lower():
+                        queries.append(q)
+        except Exception as exc:
+            self.logger.debug("Query expansion skipped (%s)", exc)
+        return queries
+
+    def _verify_grounding_pass(
+        self,
+        finding: str,
+        draft_criteria: str,
+        chunks: list[RetrievedChunk],
+    ) -> str:
+        """2nd-pass citation verifier strictly checking cited procedures/pages/limits against retrieved chunks."""
+        if not chunks or not draft_criteria or "policy reference not found" in draft_criteria.lower():
+            return draft_criteria
+
+        sources_xml = _format_retrieved_sources(chunks)
+        prompt = (
+            f"AUDITOR FINDING:\n{finding}\n\n"
+            f"DRAFT CRITERIA:\n{draft_criteria}\n\n"
+            f"{sources_xml}\n\n"
+            "Verify and refine DRAFT CRITERIA strictly against <retrieved_sources>."
+        )
+        try:
+            raw = self.llm.generate(
+                system_prompt=VERIFY_GROUNDING_PROMPT,
+                user_prompt=prompt,
+                temperature=0.0,
+            )
+            data = _extract_raw_json_dict(raw)
+            if data and isinstance(data.get("verified_criteria"), str) and data["verified_criteria"].strip():
+                verified = data["verified_criteria"].strip()
+                return NO_POLICY_MESSAGE if "policy reference not found" in verified.lower() else verified
+        except Exception as exc:
+            self.logger.debug("Citation verification fallback (%s)", exc)
+        return draft_criteria
+
     def check_clarification(self, finding: str) -> ClarificationRequest | None:
         """Ask a smart multiple-choice clarification when an auditor's query is underspecified."""
         words = finding.split()
-        # Only skip clarification if already very detailed (e.g. >= 24 words with specific context)
         if len(words) >= 24:
             return None
 
@@ -333,22 +443,30 @@ class AuditEngine:
 
         return self.analyze_finding(finding)
 
-    def analyze_finding(self, auditor_input: str) -> AuditReport:
+    def analyze_finding(
+        self,
+        auditor_input: str,
+        deep_dive: bool = False,
+    ) -> AuditReport:
         finding = auditor_input.strip()
         if not finding:
             raise ValueError("Audit finding description cannot be empty.")
 
-        chunks = self.store.search(
-            finding,
-            top_k=self.top_k,
-            min_score=self.min_relevance_score,
+        queries = self._expand_banking_queries(finding)
+        k = max(self.top_k, 12) if deep_dive else self.top_k
+        chunks = self.store.search_multi(
+            queries,
+            top_k=k,
+            min_score=0.03 if deep_dive else self.min_relevance_score,
+            stitch_neighbors=True,
         )
 
         sources_xml = _format_retrieved_sources(chunks)
         user_prompt = (
             f"AUDITOR FINDING / OBSERVED CASE:\n{finding}\n\n"
             f"{sources_xml}\n\n"
-            "Produce the 9-section Internal Audit analysis JSON strictly following the grounding and bullet/numbering rules."
+            "Produce the 9-section Internal Audit analysis JSON strictly following the grounding, "
+            "cross-edition/NBE hierarchy, and bullet/numbering rules."
         )
 
         raw_response = self.llm.generate(
@@ -380,6 +498,8 @@ class AuditEngine:
             criteria = NO_POLICY_MESSAGE
         elif "policy reference not found" in criteria.lower():
             criteria = NO_POLICY_MESSAGE
+        else:
+            criteria = self._verify_grounding_pass(finding, criteria, chunks)
 
         return AuditReport(
             condition=condition,
@@ -393,3 +513,15 @@ class AuditEngine:
             verification_evidence=verification_evidence,
             retrieved_chunks=chunks,
         )
+
+    def draft_management_memo(self, report: AuditReport) -> str:
+        """Convert an AuditReport into a formal Management Audit Observation Memo strictly from verified citations."""
+        prompt = (
+            f"VERIFIED AUDIT REPORT:\n{report.to_plain_text()}\n\n"
+            "Draft a concise, formal Internal Audit Observation & Management Response Memo in plain text with clean headings and bullets."
+        )
+        return self.llm.generate(
+            system_prompt=MEMO_SYSTEM_PROMPT,
+            user_prompt=prompt,
+            temperature=0.1,
+        ).strip()

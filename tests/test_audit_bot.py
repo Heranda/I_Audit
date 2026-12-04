@@ -696,5 +696,130 @@ def test_smart_clarification_clickable_buttons_and_bulleted_formatting(tmp_path:
     asyncio.run(_run())
 
 
+def test_power_upgrades_cache_multi_search_verification_and_memo(tmp_path: Path) -> None:
+    from src.bot import AuditTelegramBot
+    from src.llm_client import LLMProvider
+    from src.security import AccessController
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+
+    store = KnowledgeBaseStore(db_path=tmp_path / "power.db", embedding_client=EmbeddingClient())
+    store.sync_directory(kb_dir)
+
+    # 1. Cached multi-query search + neighbor stitching
+    hits1 = store.search_multi(["teller cash limit overnight", "EOD drawer vault custody"], top_k=4, stitch_neighbors=True)
+    assert hits1
+    assert store._cache_bm25 is not None
+    # Cache automatically invalidates on rename
+    first_fn = store.list_documents()[0].filename
+    assert store.rename_document(first_fn, "Branch Cash Operations Procedure (Edition 2)") is True
+    assert store._cache_bm25 is None
+
+    # 2. 2-pass citation verification + Deep-Dive + Management Memo callback
+    class PowerMockLLM(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            if "Search Strategist" in system_prompt:
+                return json.dumps(["teller cash holding limit EOD vault", "dual custody drawer overnight"])
+            if "Strict Internal Audit Citation Verifier" in system_prompt:
+                return json.dumps(
+                    {
+                        "verified_criteria": (
+                            "1. Branch Cash Operations Procedure (Edition 2) — Section 4.2, Page 1\n"
+                            "  • Requirement: Verified max intraday teller limit ETB 500,000 and mandatory EOD vault transfer."
+                        )
+                    }
+                )
+            if "Senior Audit Writer" in system_prompt:
+                return "MEMO TO: Branch Manager\nFROM: Internal Audit\nSUBJECT: Excess Teller Cash Held Overnight"
+            if "Should we ask the auditor" in user_prompt:
+                return json.dumps({"needs_clarification": False})
+            return json.dumps(
+                {
+                    "condition": "Teller held ETB 850,000 overnight.",
+                    "criteria": "Draft citation before 2nd pass verification.",
+                    "root_cause": "• Weak EOD supervision.",
+                    "risk_type": "Operational Risk",
+                    "risk_severity": "High — Excess cash exposure.",
+                    "control_gap": "Operating Effectiveness Failure — Vault lock bypassed.",
+                    "potential_impact": "• Potential cash loss.",
+                    "recommendation": "1. Enforce EOD vault lock.\n  ◦ Owner: Branch Manager\n  ◦ Timeline: Immediate",
+                    "verification_evidence": "☐ Vault Dual-Custody Register",
+                }
+            )
+
+    engine = AuditEngine(store=store, llm=PowerMockLLM(), top_k=6, min_relevance_score=0.01)
+    logger = setup_logging(tmp_path / "power.log")
+    settings = Settings(
+        telegram_bot_token="test-token",
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "power.db",
+        log_file=tmp_path / "power.log",
+    )
+    access = AccessController(allowed_user_ids={1001}, admin_user_ids={9001}, logger=logger)
+    bot = AuditTelegramBot(settings, access, store, engine, logger)
+
+    class _FakeUser:
+        id = 1001
+        username = "auditor"
+
+    class _FakeChat:
+        async def send_action(self, action: str) -> None:
+            return None
+
+    class _FakeMsg:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.replies: list[tuple[str, object]] = []
+
+        async def reply_text(self, text: str, **kwargs) -> None:
+            self.replies.append((text, kwargs.get("reply_markup")))
+
+    async def _run() -> None:
+        upd = SimpleNamespace(
+            effective_user=_FakeUser(),
+            effective_chat=_FakeChat(),
+            effective_message=_FakeMsg("Teller held ETB 850,000 overnight in teller drawer without vault lock."),
+            callback_query=None,
+        )
+        await bot.handle_finding_message(upd, SimpleNamespace(args=[]))
+        report_html, markup = upd.effective_message.replies[0]
+        assert "Verified max intraday teller limit ETB 500,000" in report_html
+        cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        assert "audit_deep" in cbs and "audit_memo" in cbs
+
+        # Click Deep-Dive All Books
+        cb_msg = _FakeMsg("")
+        await bot.handle_audit_action_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_chat=_FakeChat(),
+                effective_message=cb_msg,
+                callback_query=SimpleNamespace(data="audit_deep", message=cb_msg, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        assert "Deep-Dive Cross-Book Analysis" in cb_msg.replies[0][0]
+
+        # Click Management Memo
+        cb_msg2 = _FakeMsg("")
+        await bot.handle_audit_action_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_chat=_FakeChat(),
+                effective_message=cb_msg2,
+                callback_query=SimpleNamespace(data="audit_memo", message=cb_msg2, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        assert "MEMO TO: Branch Manager" in cb_msg2.replies[0][0]
+
+    asyncio.run(_run())
+
+
+
 
 

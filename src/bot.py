@@ -97,9 +97,13 @@ def _export_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("📄 Export Working Paper (.docx)", callback_data="export_docx"),
-                InlineKeyboardButton("📊 Export Issue Tracker (.xlsx)", callback_data="export_xlsx"),
-            ]
+                InlineKeyboardButton("📄 Working Paper (.docx)", callback_data="export_docx"),
+                InlineKeyboardButton("📊 Issue Tracker (.xlsx)", callback_data="export_xlsx"),
+            ],
+            [
+                InlineKeyboardButton("🔎 Deep-Dive All Books", callback_data="audit_deep"),
+                InlineKeyboardButton("✉️ Management Memo", callback_data="audit_memo"),
+            ],
         ]
     )
 
@@ -136,6 +140,7 @@ class AuditTelegramBot:
         self.logger = logger
         self.ocr_engine = ocr_engine
         self._last_reports: dict[int, AuditReport] = {}
+        self._last_findings: dict[int, str] = {}
         self._pending_clarifications: dict[int, dict[str, object]] = {}
         self._active_uploads: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
@@ -625,12 +630,30 @@ class AuditTelegramBot:
 
         try:
             pending = self._pending_clarifications.pop(user_id, None)
+            followup_prefixes = (
+                "what if ",
+                "check nbe",
+                "check edition",
+                "compare edition",
+                "how about ",
+                "also check ",
+                "is there any exception",
+                "what about ",
+            )
             if pending is not None:
                 combined = f"{pending['original_finding']} — Clarification: {finding_text}"
+                analyzed_input = combined
                 result: ClarificationRequest | AuditReport = await asyncio.to_thread(
                     self.engine.analyze_finding, combined
                 )
+            elif (
+                user_id in self._last_findings
+                and finding_text.lower().startswith(followup_prefixes)
+            ):
+                analyzed_input = f"{self._last_findings[user_id]} — Follow-up: {finding_text}"
+                result = await asyncio.to_thread(self.engine.analyze_finding, analyzed_input)
             else:
+                analyzed_input = finding_text
                 result = await asyncio.to_thread(self.engine.analyze_or_clarify, finding_text, True)
 
             if isinstance(result, ClarificationRequest):
@@ -651,6 +674,7 @@ class AuditTelegramBot:
                 )
                 return
 
+            self._last_findings[user_id] = analyzed_input
             self._last_reports[user_id] = result
             await self._reply_chunks(update, result.to_telegram_html(), reply_markup=_export_keyboard())
         except Exception as exc:
@@ -715,6 +739,7 @@ class AuditTelegramBot:
         await self._safe_typing(update)
         try:
             report = await asyncio.to_thread(self.engine.analyze_finding, combined)
+            self._last_findings[user_id] = combined
             self._last_reports[user_id] = report
             await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
         except Exception as exc:
@@ -724,6 +749,61 @@ class AuditTelegramBot:
                     f"⚠️ Unable to complete analysis right now: <code>{html.escape(str(exc)[:300])}</code>",
                     parse_mode=ParseMode.HTML,
                 )
+
+    async def handle_audit_action_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query:
+            return
+        await query.answer()
+
+        if not await self._require_auth(update, f"callback:{query.data}"):
+            return
+
+        user_id = update.effective_user.id if update.effective_user else 0
+        report = self._last_reports.get(user_id)
+        last_finding = self._last_findings.get(user_id)
+
+        if report is None:
+            if query.message:
+                await query.message.reply_text(
+                    "ℹ️ No recent audit report found. Send an audit finding first."
+                )
+            return
+
+        await self._safe_typing(update)
+        if query.data == "audit_deep":
+            target_input = last_finding or report.condition
+            try:
+                deep_report = await asyncio.to_thread(self.engine.analyze_finding, target_input, True)
+                self._last_reports[user_id] = deep_report
+                await self._reply_chunks(
+                    update,
+                    "🔎 <b>Deep-Dive Cross-Book Analysis (All Procedures &amp; Directives)</b>\n\n"
+                    + deep_report.to_telegram_html(),
+                    reply_markup=_export_keyboard(),
+                )
+            except Exception as exc:
+                self.logger.exception("Deep-dive error")
+                if query.message:
+                    await query.message.reply_text(
+                        f"⚠️ Deep-dive failed: <code>{html.escape(str(exc)[:300])}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
+        elif query.data == "audit_memo":
+            try:
+                memo_text = await asyncio.to_thread(self.engine.draft_management_memo, report)
+                await self._reply_chunks(
+                    update,
+                    "✉️ <b>Draft Internal Audit Observation Memo</b>\n\n"
+                    f"<pre>{html.escape(memo_text)}</pre>",
+                )
+            except Exception as exc:
+                self.logger.exception("Management memo draft error")
+                if query.message:
+                    await query.message.reply_text(
+                        f"⚠️ Could not draft memo: <code>{html.escape(str(exc)[:300])}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
 
     async def _send_export(self, update: Update, fmt: str) -> None:
         user = update.effective_user
@@ -904,6 +984,7 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx)$"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_clarify_callback, pattern="^clarify:"))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_audit_action_callback, pattern="^audit_(deep|memo)$"))
     app.add_handler(MessageHandler(filters.Document.PDF, bot_handler.handle_pdf_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot_handler.handle_finding_message))
 

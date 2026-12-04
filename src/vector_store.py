@@ -8,6 +8,8 @@ import logging
 import math
 import re
 import sqlite3
+import threading
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -120,7 +122,21 @@ class KnowledgeBaseStore:
         self._http = http_client or (
             httpx.Client(timeout=30.0) if self.is_supabase else None
         )
+        self._cache_lock = threading.RLock()
+        self._cache_signature: tuple[tuple[str, str, int], ...] | None = None
+        self._cache_sig_checked_at: float = 0.0
+        self._cache_rows: list[dict[str, Any]] = []
+        self._cache_corpus_tokens: list[list[str]] = []
+        self._cache_bm25: BM25Okapi | None = None
         self._init_db()
+
+    def invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._cache_signature = None
+            self._cache_sig_checked_at = 0.0
+            self._cache_rows = []
+            self._cache_corpus_tokens = []
+            self._cache_bm25 = None
 
     @property
     def backend_name(self) -> str:
@@ -324,6 +340,7 @@ class KnowledgeBaseStore:
         return records
 
     def delete_document(self, filename: str) -> bool:
+        self.invalidate_cache()
         if self.is_supabase:
             resp = self._sb_request(
                 "DELETE",
@@ -343,6 +360,7 @@ class KnowledgeBaseStore:
         cleaned = " ".join(new_title.split()).strip()[:160]
         if not cleaned:
             return False
+        self.invalidate_cache()
 
         if self.is_supabase:
             resp = self._sb_request(
@@ -364,6 +382,7 @@ class KnowledgeBaseStore:
             return cur.rowcount > 0
 
     def clear_all(self) -> None:
+        self.invalidate_cache()
         if self.is_supabase:
             self._sb_request("DELETE", "chunks", params={"chunk_id": "gte.0"})
             self._sb_request("DELETE", "documents", params={"doc_id": "gte.0"})
@@ -376,6 +395,7 @@ class KnowledgeBaseStore:
 
     def ingest_processed_pdf(self, parsed: ProcessedPdf, source_type: str = "folder") -> None:
         """Store a parsed PDF and its embeddings (optionally encrypted at rest)."""
+        self.invalidate_cache()
         embed_texts = [
             f"Document: {parsed.doc_title}\nSection: {c.section_heading}\nPage: {c.page_number}\n{c.content}"
             for c in parsed.chunks
@@ -595,6 +615,56 @@ class KnowledgeBaseStore:
 
         return report
 
+    def _get_docs_signature(self) -> tuple[tuple[str, str, int], ...]:
+        if self.is_supabase:
+            resp = self._sb_request(
+                "GET",
+                "documents",
+                params={"select": "filename,doc_title,chunk_count", "order": "doc_id.asc"},
+            )
+            return tuple(
+                (str(d["filename"]), str(d["doc_title"]), int(d["chunk_count"]))
+                for d in resp.json()
+            )
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT filename, doc_title, chunk_count FROM documents ORDER BY doc_id ASC"
+            ).fetchall()
+        return tuple((str(r["filename"]), str(r["doc_title"]), int(r["chunk_count"])) for r in rows)
+
+    def _get_indexed_corpus(self) -> tuple[list[dict[str, Any]], list[list[str]], BM25Okapi | None]:
+        now = time.monotonic()
+        with self._cache_lock:
+            if (
+                self._cache_signature is not None
+                and self._cache_rows
+                and (now - self._cache_sig_checked_at) < 3.0
+            ):
+                return self._cache_rows, self._cache_corpus_tokens, self._cache_bm25
+
+        sig = self._get_docs_signature()
+        with self._cache_lock:
+            if self._cache_signature == sig and self._cache_rows:
+                self._cache_sig_checked_at = now
+                return self._cache_rows, self._cache_corpus_tokens, self._cache_bm25
+
+        rows = self._fetch_all_chunks_for_search()
+        corpus_tokens = [
+            tokenize_banking_text(
+                f"{r['doc_title']} {r['section_heading']} {r['section_heading']} {r['content']}"
+            )
+            for r in rows
+        ]
+        bm25 = BM25Okapi(corpus_tokens) if rows else None
+
+        with self._cache_lock:
+            self._cache_signature = sig
+            self._cache_sig_checked_at = now
+            self._cache_rows = rows
+            self._cache_corpus_tokens = corpus_tokens
+            self._cache_bm25 = bm25
+        return rows, corpus_tokens, bm25
+
     def _fetch_all_chunks_for_search(self) -> list[dict[str, Any]]:
         if self.is_supabase:
             docs_resp = self._sb_request(
@@ -617,7 +687,7 @@ class KnowledgeBaseStore:
                     "GET",
                     "chunks",
                     params={
-                        "select": "chunk_id,doc_id,page_number,section_heading,content,embedding_b64",
+                        "select": "chunk_id,doc_id,page_number,section_heading,chunk_index,content,embedding_b64",
                         "order": "chunk_id.asc",
                         "limit": str(page_size),
                         "offset": str(offset),
@@ -638,6 +708,7 @@ class KnowledgeBaseStore:
                             "doc_title": doc_title,
                             "filename": filename,
                             "page_number": int(r["page_number"]),
+                            "chunk_index": int(r.get("chunk_index", 0)),
                             "section_heading": self.encryptor.decrypt(str(r["section_heading"])),
                             "content": self.encryptor.decrypt(str(r["content"])),
                             "embedding": base64.b64decode(emb_b64) if emb_b64 else None,
@@ -652,7 +723,7 @@ class KnowledgeBaseStore:
             rows = conn.execute(
                 """
                 SELECT c.chunk_id, d.doc_title, d.filename, c.page_number,
-                       c.section_heading, c.content, c.embedding
+                       c.chunk_index, c.section_heading, c.content, c.embedding
                 FROM chunks c
                 JOIN documents d ON c.doc_id = d.doc_id
                 """
@@ -664,6 +735,7 @@ class KnowledgeBaseStore:
                 "doc_title": str(r["doc_title"]),
                 "filename": str(r["filename"]),
                 "page_number": int(r["page_number"]),
+                "chunk_index": int(r["chunk_index"]),
                 "section_heading": self.encryptor.decrypt(str(r["section_heading"])),
                 "content": self.encryptor.decrypt(str(r["content"])),
                 "embedding": bytes(r["embedding"]) if r["embedding"] is not None else None,
@@ -682,8 +754,8 @@ class KnowledgeBaseStore:
         if not query:
             return []
 
-        decrypted_rows = self._fetch_all_chunks_for_search()
-        if not decrypted_rows:
+        decrypted_rows, corpus_tokens, bm25 = self._get_indexed_corpus()
+        if not decrypted_rows or bm25 is None:
             return []
 
         n_chunks = len(decrypted_rows)
@@ -691,13 +763,6 @@ class KnowledgeBaseStore:
         if not query_tokens:
             query_tokens = tokenize_banking_text(query, drop_stopwords=False)
 
-        corpus_tokens = [
-            tokenize_banking_text(
-                f"{r['doc_title']} {r['section_heading']} {r['section_heading']} {r['content']}"
-            )
-            for r in decrypted_rows
-        ]
-        bm25 = BM25Okapi(corpus_tokens)
         bm25_raw = (
             np.asarray(bm25.get_scores(query_tokens), dtype=np.float32)
             if query_tokens
@@ -767,6 +832,73 @@ class KnowledgeBaseStore:
 
         results.sort(key=lambda c: c.score, reverse=True)
         return results[:top_k]
+
+    def search_multi(
+        self,
+        queries: list[str],
+        top_k: int = 8,
+        min_score: float = 0.04,
+        stitch_neighbors: bool = True,
+    ) -> list[RetrievedChunk]:
+        """Run multi-query Reciprocal Rank Fusion + optional adjacent-chunk stitching."""
+        clean_queries = [q.strip() for q in queries if q and q.strip()]
+        if not clean_queries:
+            return []
+
+        fused_scores: dict[int, float] = {}
+        chunk_by_id: dict[int, RetrievedChunk] = {}
+
+        per_query_k = max(top_k, 8)
+        for q_idx, q in enumerate(clean_queries):
+            weight = 1.35 if q_idx == 0 else 1.0  # Give original user query slight priority
+            hits = self.search(q, top_k=per_query_k, min_score=min_score)
+            for rank, h in enumerate(hits, start=1):
+                fused_scores[h.chunk_id] = fused_scores.get(h.chunk_id, 0.0) + weight * (1.0 / (25.0 + rank))
+                if h.chunk_id not in chunk_by_id or h.score > chunk_by_id[h.chunk_id].score:
+                    chunk_by_id[h.chunk_id] = h
+
+        if not chunk_by_id:
+            return []
+
+        ranked = sorted(
+            chunk_by_id.values(),
+            key=lambda c: (fused_scores.get(c.chunk_id, 0.0), c.score),
+            reverse=True,
+        )[:top_k]
+
+        if not stitch_neighbors or not ranked:
+            return ranked
+
+        rows, _, _ = self._get_indexed_corpus()
+        by_doc_idx = {(r["filename"], r["chunk_index"]): r for r in rows}
+        seen_ids = {c.chunk_id for c in ranked}
+        stitched: list[RetrievedChunk] = list(ranked)
+
+        # For top 3 most relevant hits, pull the immediate next chunk in the same document
+        # so multi-page tables, limits, or rules are never truncated at a page break.
+        row_lookup = {r["chunk_id"]: r for r in rows}
+        for hit in ranked[:3]:
+            cur_row = row_lookup.get(hit.chunk_id)
+            if not cur_row:
+                continue
+            nxt_row = by_doc_idx.get((hit.filename, int(cur_row["chunk_index"]) + 1))
+            if nxt_row and int(nxt_row["chunk_id"]) not in seen_ids:
+                seen_ids.add(int(nxt_row["chunk_id"]))
+                stitched.append(
+                    RetrievedChunk(
+                        chunk_id=int(nxt_row["chunk_id"]),
+                        doc_title=str(nxt_row["doc_title"]),
+                        filename=str(nxt_row["filename"]),
+                        page_number=int(nxt_row["page_number"]),
+                        section_heading=str(nxt_row["section_heading"]),
+                        content=str(nxt_row["content"]),
+                        score=round(hit.score * 0.9, 4),
+                        bm25_score=0.0,
+                        semantic_score=0.0,
+                    )
+                )
+
+        return stitched[: min(top_k + 3, 14)]
 
     @staticmethod
     def _local_tfidf_cosine(
