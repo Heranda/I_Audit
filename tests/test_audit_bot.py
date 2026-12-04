@@ -49,8 +49,12 @@ class FakeGroundedLLM:
                 "Condition: Teller held ETB 850,000 overnight in cash drawer.\n"
                 "Criteria: Branch Cash and Vault Operations SOP (v3.2), Section 4.2: Teller Cash Holding Limits, Page 1.\n"
                 "Root Cause: Branch Manager failed to verify end-of-day vault transfer.\n"
+                "Risk Type: Operational Risk & Fraud / Internal Control Risk\n"
                 "Risk / Severity Level: High — Direct cash theft/loss exposure exceeding ETB 500,000 limit.\n"
-                "Recommendation: Enforce EOD drawer zeroing and dual-custody vault lock verification."
+                "Control Gap Classification: Operating Effectiveness Failure — Dual-custody vault closeout control was bypassed.\n"
+                "Potential Impact / Exposure: Uninsured cash loss exposure of ETB 850,000 and audit compliance breach.\n"
+                "Recommendation & Action Plan: Branch Manager (Immediate, 0-7 days) — Enforce EOD drawer zeroing and dual-custody vault lock verification.\n"
+                "Verification Evidence for Closure: Signed Vault Register and EOD teller cash zero-balance printouts for 15 consecutive business days."
             )
 
         return (
@@ -59,8 +63,12 @@ class FakeGroundedLLM:
             '  "condition": "Teller #3 maintained ETB 850,000 overnight in drawer without vault lock.",\n'
             '  "criteria": "Branch Cash and Vault Operations SOP (v3.2) — Section 4.2: Teller Cash Holding Limits (Page 1): Max intraday balance ETB 500,000; drawers must be emptied to zero at EOD.",\n'
             '  "root_cause": "Absence of end-of-day supervisory sign-off and vault reconciliation checklist.",\n'
+            '  "risk_type": "Operational Risk & Fraud / Internal Control Risk",\n'
             '  "risk_severity": "High — Significant financial loss exposure and violation of physical cash custody controls.",\n'
-            '  "recommendation": "Immediately enforce EOD teller cash transfers to main vault under dual custody and conduct daily manager sign-off."\n'
+            '  "control_gap": "Operating Effectiveness Failure — Existing EOD cash transfer control was not enforced by branch supervision.",\n'
+            '  "potential_impact": "Direct cash loss/misappropriation exposure up to ETB 850,000 and potential insurance coverage exclusion.",\n'
+            '  "recommendation": "Branch Manager (Immediate, 0-7 days): Immediately enforce EOD teller cash transfers to main vault under dual custody with daily manager sign-off.",\n'
+            '  "verification_evidence": "30-day Vault Dual-Custody Register, CBS end-of-day teller cash balance reports, and surprise cash count sheets."\n'
             '}\n'
             '```'
         )
@@ -173,11 +181,16 @@ def test_audit_engine_strict_five_sections_and_missing_criteria_guard(tmp_path: 
         "<b>1. Condition</b>",
         "<b>2. Criteria</b>",
         "<b>3. Root Cause</b>",
-        "<b>4. Risk / Severity Level</b>",
-        "<b>5. Recommendation</b>",
+        "<b>4. Risk Type</b>",
+        "<b>5. Risk / Severity Level</b>",
+        "<b>6. Control Gap Classification</b>",
+        "<b>7. Potential Impact / Exposure</b>",
+        "<b>8. Recommendation &amp; Action Plan</b>",
+        "<b>9. Verification Evidence for Closure</b>",
     ]:
         assert heading in html_out
     assert "Section 4.2" in report.criteria
+    assert "Operational Risk" in report.risk_type
 
     engine_lbl = AuditEngine(store=store, llm=FakeGroundedLLM(mode="labeled"))
     report_lbl = engine_lbl.analyze_finding("Teller held ETB 850,000 overnight.")
@@ -208,8 +221,9 @@ def test_working_paper_docx_and_xlsx_exports(tmp_path: Path) -> None:
     wb = load_workbook(io.BytesIO(xlsx_bytes))
     ws = wb.active
     assert ws["A2"].value == "IA-WP-TEST-01"
-    assert ws["D2"].value == "High"
-    assert "Section 4.2" in ws["F2"].value
+    assert "Operational Risk" in ws["D2"].value
+    assert ws["E2"].value == "High"
+    assert "Section 4.2" in ws["H2"].value
 
 
 def test_security_access_control_and_confidential_pdf_upload(tmp_path: Path) -> None:
@@ -274,7 +288,7 @@ def test_security_access_control_and_confidential_pdf_upload(tmp_path: Path) -> 
     fake_ctx = SimpleNamespace(
         bot=SimpleNamespace(get_file=AsyncMock(return_value=SimpleNamespace(download_to_drive=AsyncMock(side_effect=fake_download))))
     )
-    asyncio.run(bot.handle_pdf_upload(upload_update, fake_ctx))
+    asyncio.run(bot.handle_pdf_upload(upload_update, fake_ctx, wait_for_completion=True))
 
     # Indexed in DB, raw file NOT kept in knowledge_base/, chat attachment delete attempted
     assert any(d.filename == "Secret_Cash_SOP.pdf" for d in store.list_documents())

@@ -78,7 +78,7 @@ class Settings:
 
     # OCR Settings
     ocr_provider: str = "auto"  # "auto" | "tesseract" | "gemini"
-    ocr_dpi: int = 220
+    ocr_dpi: int = 150
     ocr_language: str = "eng"
 
     # Retrieval & chunking
@@ -143,7 +143,7 @@ class Settings:
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1").strip(),
             ollama_chat_model=os.getenv("OLLAMA_CHAT_MODEL", "llama3.1:8b").strip(),
             ocr_provider=os.getenv("OCR_PROVIDER", "auto").strip().lower(),
-            ocr_dpi=int(os.getenv("OCR_DPI", "220")),
+            ocr_dpi=int(os.getenv("OCR_DPI", "150")),
             ocr_language=os.getenv("OCR_LANGUAGE", "eng").strip() or "eng",
             top_k_chunks=int(os.getenv("TOP_K_CHUNKS", "6")),
             chunk_size_chars=int(os.getenv("CHUNK_SIZE_CHARS", "1000")),

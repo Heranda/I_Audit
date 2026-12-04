@@ -9,6 +9,7 @@ import io
 import logging
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -110,6 +111,8 @@ class AuditTelegramBot:
         self.logger = logger
         self.ocr_engine = ocr_engine
         self._last_reports: dict[int, AuditReport] = {}
+        self._active_uploads: dict[str, str] = {}
+        self._bg_tasks: set[asyncio.Task] = set()
 
     async def _reply_chunks(
         self,
@@ -192,8 +195,11 @@ class AuditTelegramBot:
             f"Knowledge Base loaded: <b>{len(docs)}</b> confidential document(s).\n\n"
             "<b>How to use:</b>\n"
             "Send an audit observation or branch/department case in English, and I will analyze it strictly "
-            "against your uploaded policies, SOPs, and directives using the 5-part format:\n"
-            "1. Condition\n2. Criteria\n3. Root Cause\n4. Risk / Severity Level\n5. Recommendation\n\n"
+            "against your uploaded policies, SOPs, and directives:\n"
+            "1. Condition\n2. Criteria\n3. Root Cause\n4. Risk Type\n"
+            "5. Risk / Severity Level\n6. Control Gap Classification\n"
+            "7. Potential Impact / Exposure\n8. Recommendation &amp; Action Plan\n"
+            "9. Verification Evidence for Closure\n\n"
             "After each analysis, tap the buttons below the report to export a formatted "
             "<b>Word Working Paper (.docx)</b> or <b>Excel Issue Tracker (.xlsx)</b>.\n\n"
             "<b>Commands:</b>\n"
@@ -217,12 +223,12 @@ class AuditTelegramBot:
             "Describe your observation in English (roles, amounts, control behavior). "
             "Avoid pasting customer PII (names, full account numbers, national IDs).\n\n"
             "<b>2. Scanned Image PDFs &amp; Confidentiality</b>\n"
-            "• Scanned PDFs are automatically OCR'd in English during upload.\n"
+            "• Scanned PDFs are automatically OCR'd in English during upload (typically ~3–6s per page).\n"
             "• Uploaded raw PDF files are purged from the server immediately after indexing—nobody can download or view the original PDF files through the bot.\n\n"
             "<b>3. Working Paper Export</b>\n"
             "Tap the inline buttons under any finding or send /export_docx or /export_xlsx.\n\n"
             "<b>4. Commands</b>\n"
-            "• /list_docs — Show indexed document titles (no file downloads)\n"
+            "• /list_docs — Show indexed document titles (and any active OCR uploads)\n"
             "• /search &lt;keywords&gt; — Quick citation lookup\n"
             "• /export_docx | /export_xlsx — Export latest audit finding\n"
             "• /reload | /delete_doc &lt;filename&gt; — (Admin only)"
@@ -234,12 +240,24 @@ class AuditTelegramBot:
             return
 
         docs = await asyncio.to_thread(self.store.list_documents)
+        parts: list[str] = []
+
+        if self._active_uploads:
+            active_lines = ["⏳ <b>Currently Processing (OCR / Indexing):</b>"]
+            for fname, status in list(self._active_uploads.items()):
+                active_lines.append(f"• <code>{html.escape(fname)}</code> — {html.escape(status)}")
+            parts.append("\n".join(active_lines))
+
         if not docs:
-            await self._reply_chunks(
-                update,
-                "📂 <b>Knowledge Base is currently empty.</b>\n"
-                "Authorized personnel or Admins can upload a policy/directive PDF directly in this chat.",
-            )
+            if not parts:
+                await self._reply_chunks(
+                    update,
+                    "📂 <b>Knowledge Base is currently empty.</b>\n"
+                    "Authorized personnel or Admins can upload a policy/directive PDF directly in this chat.",
+                )
+                return
+            parts.append("📂 <i>No completed documents indexed yet.</i>")
+            await self._reply_chunks(update, "\n\n".join(parts))
             return
 
         lines = [f"📚 <b>Indexed Audit Knowledge Base ({len(docs)} documents):</b>\n"]
@@ -254,7 +272,8 @@ class AuditTelegramBot:
                 f"{warn}"
             )
         lines.append("\n<i>🔒 Original PDF files are confidential and cannot be viewed or downloaded.</i>")
-        await self._reply_chunks(update, "\n\n".join(lines))
+        parts.append("\n\n".join(lines))
+        await self._reply_chunks(update, "\n\n".join(parts))
 
     async def cmd_search(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/search"):
@@ -352,7 +371,112 @@ class AuditTelegramBot:
                 parse_mode=ParseMode.HTML,
             )
 
-    async def handle_pdf_upload(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def _run_pdf_ingestion_job(
+        self,
+        safe_name: str,
+        ingest_path: Path,
+        temp_pdf_path: Path | None,
+        status_msg,
+        source_msg,
+    ) -> None:
+        start_ts = time.monotonic()
+        last_edit_ts = start_ts
+        loop = asyncio.get_running_loop()
+        self._active_uploads[safe_name] = "Starting OCR..."
+
+        def on_progress(done: int, total: int, ocr_count: int) -> None:
+            nonlocal last_edit_ts
+            elapsed = int(time.monotonic() - start_ts)
+            status_str = f"Page {done}/{total} ({ocr_count} OCR'd, {elapsed}s)"
+            self._active_uploads[safe_name] = status_str
+            now = time.monotonic()
+            if done == total or (now - last_edit_ts >= 8.0):
+                last_edit_ts = now
+                self.logger.info("PDF progress | %s | %s", safe_name, status_str)
+                asyncio.run_coroutine_threadsafe(
+                    status_msg.edit_text(
+                        f"🔒 Processing <code>{html.escape(safe_name)}</code>...\n"
+                        f"⏳ <b>Progress:</b> Page {done} / {total} ({ocr_count} scanned OCR'd, {elapsed}s elapsed)",
+                        parse_mode=ParseMode.HTML,
+                    ),
+                    loop,
+                )
+
+        try:
+            parsed = await asyncio.to_thread(
+                self.store.ingest_pdf_file,
+                ingest_path,
+                self.settings.chunk_size_chars,
+                self.settings.chunk_overlap_chars,
+                self.ocr_engine,
+                "telegram",
+                safe_name,
+                on_progress,
+            )
+
+            if temp_pdf_path is not None:
+                secure_delete_file(temp_pdf_path)
+
+            msg_deleted = False
+            if self.settings.delete_uploaded_pdf_message and source_msg is not None:
+                try:
+                    await source_msg.delete()
+                    msg_deleted = True
+                except Exception:
+                    msg_deleted = False
+
+            elapsed_total = int(time.monotonic() - start_ts)
+            ocr_note = (
+                f"\n• <b>Scanned Pages OCR'd:</b> {len(parsed.ocr_pages)} page(s)"
+                if parsed.ocr_pages
+                else ""
+            )
+            conf_note = (
+                "\n🔒 <i>Confidentiality: Raw PDF purged from server disk"
+                + (" and chat attachment removed.</i>" if msg_deleted else ". Delete your chat attachment above for extra privacy.</i>")
+            )
+            reply = (
+                f"✅ <b>Confidential Document Indexed ({elapsed_total}s)</b>\n"
+                f"• <b>Title:</b> {html.escape(parsed.doc_title)}\n"
+                f"• <b>Ref Name:</b> <code>{html.escape(parsed.filename)}</code>\n"
+                f"• <b>Pages:</b> {parsed.total_pages} | <b>Chunks:</b> {len(parsed.chunks)}"
+                f"{ocr_note}"
+                f"{conf_note}"
+            )
+            if parsed.ocr_warning_pages:
+                reply += (
+                    f"\n⚠️ <b>Warning:</b> Page(s) {', '.join(map(str, parsed.ocr_warning_pages[:6]))} "
+                    "had unreadable/blank text after OCR."
+                )
+            self.logger.info(
+                "PDF indexed | %s | pages=%d | chunks=%d | ocr=%d | %ds",
+                safe_name,
+                parsed.total_pages,
+                len(parsed.chunks),
+                len(parsed.ocr_pages),
+                elapsed_total,
+            )
+            await status_msg.edit_text(reply, parse_mode=ParseMode.HTML)
+        except Exception as exc:
+            self.logger.exception("Failed to ingest uploaded PDF %s", safe_name)
+            try:
+                await status_msg.edit_text(
+                    f"❌ Failed to process <code>{html.escape(safe_name)}</code>: {html.escape(str(exc)[:300])}",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+        finally:
+            self._active_uploads.pop(safe_name, None)
+            if temp_pdf_path is not None and temp_pdf_path.exists():
+                secure_delete_file(temp_pdf_path)
+
+    async def handle_pdf_upload(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        wait_for_completion: bool = False,
+    ) -> None:
         if not await self._require_auth(update, "upload_pdf", uploader=True):
             return
         if not update.effective_message or not update.effective_message.document:
@@ -370,15 +494,14 @@ class AuditTelegramBot:
 
         safe_name = sanitize_pdf_filename(fname)
         status_msg = await update.effective_message.reply_text(
-            f"🔒 Securely processing &amp; running OCR (if scanned) on <code>{html.escape(safe_name)}</code>...",
+            f"📥 Downloading &amp; queuing OCR for <code>{html.escape(safe_name)}</code>...\n"
+            "<i>You can keep running /list_docs or other commands while this finishes.</i>",
             parse_mode=ParseMode.HTML,
         )
 
         temp_pdf_path: Path | None = None
-        keep_path: Path | None = None
         try:
             tg_file = await context.bot.get_file(doc.file_id)
-
             if self.settings.delete_raw_pdf_after_ingest:
                 with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
                     temp_pdf_path = Path(tf.name)
@@ -388,62 +511,29 @@ class AuditTelegramBot:
                 keep_path = self.settings.knowledge_base_dir / safe_name
                 await tg_file.download_to_drive(custom_path=str(keep_path))
                 ingest_path = keep_path
-
-            parsed = await asyncio.to_thread(
-                self.store.ingest_pdf_file,
-                ingest_path,
-                self.settings.chunk_size_chars,
-                self.settings.chunk_overlap_chars,
-                self.ocr_engine,
-                "telegram",
-                safe_name,
-            )
-
-            # Confidentiality: purge raw PDF immediately after indexing
-            if temp_pdf_path is not None:
-                secure_delete_file(temp_pdf_path)
-
-            # Best-effort deletion of the uploaded PDF message in Telegram chat
-            msg_deleted = False
-            if self.settings.delete_uploaded_pdf_message:
-                try:
-                    await update.effective_message.delete()
-                    msg_deleted = True
-                except Exception:
-                    msg_deleted = False
-
-            ocr_note = (
-                f"\n• <b>Scanned Pages OCR'd:</b> {len(parsed.ocr_pages)} page(s)"
-                if parsed.ocr_pages
-                else ""
-            )
-            conf_note = (
-                "\n🔒 <i>Confidentiality: Raw PDF purged from server disk"
-                + (" and chat attachment removed.</i>" if msg_deleted else ". Delete your chat attachment above for extra privacy.</i>")
-            )
-            reply = (
-                f"✅ <b>Confidential Document Indexed</b>\n"
-                f"• <b>Title:</b> {html.escape(parsed.doc_title)}\n"
-                f"• <b>Ref Name:</b> <code>{html.escape(parsed.filename)}</code>\n"
-                f"• <b>Pages:</b> {parsed.total_pages} | <b>Chunks:</b> {len(parsed.chunks)}"
-                f"{ocr_note}"
-                f"{conf_note}"
-            )
-            if parsed.ocr_warning_pages:
-                reply += (
-                    f"\n⚠️ <b>Warning:</b> Page(s) {', '.join(map(str, parsed.ocr_warning_pages[:6]))} "
-                    "still had unreadable/blank text after OCR."
-                )
-            await status_msg.edit_text(reply, parse_mode=ParseMode.HTML)
         except Exception as exc:
-            self.logger.exception("Failed to ingest uploaded PDF %s", safe_name)
-            await status_msg.edit_text(
-                f"❌ Failed to process <code>{html.escape(safe_name)}</code>: {html.escape(str(exc))}",
-                parse_mode=ParseMode.HTML,
-            )
-        finally:
+            self.logger.exception("Failed to download uploaded PDF %s", safe_name)
             if temp_pdf_path is not None and temp_pdf_path.exists():
                 secure_delete_file(temp_pdf_path)
+            await status_msg.edit_text(
+                f"❌ Failed to download <code>{html.escape(safe_name)}</code>: {html.escape(str(exc)[:300])}",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        coro = self._run_pdf_ingestion_job(
+            safe_name=safe_name,
+            ingest_path=ingest_path,
+            temp_pdf_path=temp_pdf_path,
+            status_msg=status_msg,
+            source_msg=update.effective_message,
+        )
+        if wait_for_completion:
+            await coro
+        else:
+            task = asyncio.create_task(coro)
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
 
     async def handle_finding_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "analyze_finding"):
@@ -554,7 +644,12 @@ def run_telegram_bot(
     )
     bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
 
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    app = (
+        Application.builder()
+        .token(settings.telegram_bot_token)
+        .concurrent_updates(True)
+        .build()
+    )
     app.add_handler(CommandHandler("start", bot_handler.cmd_start))
     app.add_handler(CommandHandler("help", bot_handler.cmd_help))
     app.add_handler(CommandHandler("list_docs", bot_handler.cmd_list_docs))

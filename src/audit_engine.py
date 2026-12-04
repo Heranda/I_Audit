@@ -1,4 +1,4 @@
-"""Core RAG & Banking Internal Audit Analysis Engine with strict 5-section enforcement."""
+"""Core RAG & Banking Internal Audit Analysis Engine with strict 9-section audit structure."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .vector_store import KnowledgeBaseStore, RetrievedChunk
 
 NO_POLICY_MESSAGE = "Policy reference not found in uploaded documents."
 
-SYSTEM_PROMPT = """You are a Senior Banking Internal Audit Specialist assisting a bank's Internal Audit Department.
+SYSTEM_PROMPT = """You are a Senior Banking Internal Audit Specialist assisting a bank's Internal Audit Department (aligned with IIA Global Internal Audit Standards and Basel principles).
 Your job is to analyze an auditor's field observation / finding against ONLY the bank policies, SOPs, and regulatory directives provided in <retrieved_sources>.
 
 CRITICAL GROUNDING & ACCURACY RULES:
@@ -26,13 +26,17 @@ CRITICAL GROUNDING & ACCURACY RULES:
 6. Be concise, objective, factual, and audit-grade.
 
 OUTPUT FORMAT RULES:
-Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 5 string keys:
+Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 9 string keys:
 {
   "condition": "Clear, factual summary of the issue observed based solely on the auditor's input.",
   "criteria": "Exact citations of the violated policy, SOP, or directive from <retrieved_sources> (Document Title, Section/Article, Page Number, and the specific rule/limit), OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
   "root_cause": "The underlying control weakness, supervision lapse, system gap, or process failure that allowed the issue to occur.",
+  "risk_type": "Primary and (if applicable) secondary banking risk category from: Credit Risk, Operational Risk, Compliance / Regulatory Risk, AML / CFT & Financial Crime Risk, Fraud / Internal Control Risk, Liquidity / Market Risk, IT / Cybersecurity Risk, Governance / Reputational Risk.",
   "risk_severity": "High | Medium | Low — followed by a brief justification covering financial, operational, and compliance/regulatory impact.",
-  "recommendation": "Practical, actionable, time-bound remediation steps for management to fix the issue and prevent recurrence."
+  "control_gap": "Classify strictly as one of: Design Gap (missing/inadequate policy or control) | Operating Effectiveness Failure (control exists but was bypassed or not executed) | Management Override — plus 1 short explanatory sentence.",
+  "potential_impact": "Specific financial loss exposure, regulatory sanction/penalty risk, misstatement, or customer/reputational consequence if unaddressed.",
+  "recommendation": "Practical, actionable remediation steps for management to fix the issue and prevent recurrence, including suggested Responsible Owner Role (e.g., Branch Manager, Head of Credit) and Target Timeline (e.g., Immediate 0-7 days, Short-term 30 days).",
+  "verification_evidence": "Specific documentary or system evidence Internal Audit should inspect during follow-up testing to confirm remediation and close the finding."
 }
 """
 
@@ -42,18 +46,26 @@ class AuditReport:
     condition: str
     criteria: str
     root_cause: str
+    risk_type: str
     risk_severity: str
+    control_gap: str
+    potential_impact: str
     recommendation: str
+    verification_evidence: str
     retrieved_chunks: list[RetrievedChunk]
 
     def to_telegram_html(self) -> str:
-        """Render strictly the 5 required sections using safe Telegram HTML."""
+        """Render strictly the 9 structured banking audit sections using safe Telegram HTML."""
         return (
             f"<b>1. Condition</b>\n{html.escape(self.condition)}\n\n"
             f"<b>2. Criteria</b>\n{html.escape(self.criteria)}\n\n"
             f"<b>3. Root Cause</b>\n{html.escape(self.root_cause)}\n\n"
-            f"<b>4. Risk / Severity Level</b>\n{html.escape(self.risk_severity)}\n\n"
-            f"<b>5. Recommendation</b>\n{html.escape(self.recommendation)}"
+            f"<b>4. Risk Type</b>\n{html.escape(self.risk_type)}\n\n"
+            f"<b>5. Risk / Severity Level</b>\n{html.escape(self.risk_severity)}\n\n"
+            f"<b>6. Control Gap Classification</b>\n{html.escape(self.control_gap)}\n\n"
+            f"<b>7. Potential Impact / Exposure</b>\n{html.escape(self.potential_impact)}\n\n"
+            f"<b>8. Recommendation &amp; Action Plan</b>\n{html.escape(self.recommendation)}\n\n"
+            f"<b>9. Verification Evidence for Closure</b>\n{html.escape(self.verification_evidence)}"
         )
 
     def to_plain_text(self) -> str:
@@ -61,8 +73,12 @@ class AuditReport:
             f"1. Condition\n{self.condition}\n\n"
             f"2. Criteria\n{self.criteria}\n\n"
             f"3. Root Cause\n{self.root_cause}\n\n"
-            f"4. Risk / Severity Level\n{self.risk_severity}\n\n"
-            f"5. Recommendation\n{self.recommendation}"
+            f"4. Risk Type\n{self.risk_type}\n\n"
+            f"5. Risk / Severity Level\n{self.risk_severity}\n\n"
+            f"6. Control Gap Classification\n{self.control_gap}\n\n"
+            f"7. Potential Impact / Exposure\n{self.potential_impact}\n\n"
+            f"8. Recommendation & Action Plan\n{self.recommendation}\n\n"
+            f"9. Verification Evidence for Closure\n{self.verification_evidence}"
         )
 
 
@@ -84,7 +100,6 @@ def _format_retrieved_sources(chunks: list[RetrievedChunk]) -> str:
 
 def _extract_json_payload(raw_text: str) -> dict[str, str] | None:
     cleaned = raw_text.strip()
-    # Strip optional markdown code fences
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
     if fence_match:
         cleaned = fence_match.group(1)
@@ -104,20 +119,41 @@ def _extract_json_payload(raw_text: str) -> dict[str, str] | None:
 
 
 def _extract_labeled_sections(raw_text: str) -> dict[str, str]:
-    """Fallback parser if an LLM returns labeled headings instead of JSON."""
-    patterns = {
-        "condition": r"(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}Condition\*{0,2}\s*:?\s*(.*?)(?=(?:\n\s*(?:\d+\.\s*)?\*{0,2}Criteria\*{0,2}\s*:?)|\Z)",
-        "criteria": r"(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}Criteria\*{0,2}\s*:?\s*(.*?)(?=(?:\n\s*(?:\d+\.\s*)?\*{0,2}Root\s*Cause\*{0,2}\s*:?)|\Z)",
-        "root_cause": r"(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}Root\s*Cause\*{0,2}\s*:?\s*(.*?)(?=(?:\n\s*(?:\d+\.\s*)?\*{0,2}Risk\s*/?\s*Severity(?:\s*Level)?\*{0,2}\s*:?)|\Z)",
-        "risk_severity": r"(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}Risk\s*/?\s*Severity(?:\s*Level)?\*{0,2}\s*:?\s*(.*?)(?=(?:\n\s*(?:\d+\.\s*)?\*{0,2}Recommendation\*{0,2}\s*:?)|\Z)",
-        "recommendation": r"(?:^|\n)\s*(?:\d+\.\s*)?\*{0,2}Recommendation\*{0,2}\s*:?\s*(.*)\Z",
-    }
-    extracted: dict[str, str] = {}
-    for key, pat in patterns.items():
-        m = re.search(pat, raw_text, re.DOTALL | re.IGNORECASE)
+    """Fallback line-by-line parser if an LLM returns labeled headings instead of JSON."""
+    header_map = [
+        ("condition", r"condition"),
+        ("criteria", r"criteria"),
+        ("root_cause", r"root\s*cause"),
+        ("risk_type", r"risk\s*type"),
+        ("risk_severity", r"risk\s*/?\s*severity(?:\s*level)?"),
+        ("control_gap", r"control\s*gap(?:\s*classification)?"),
+        ("potential_impact", r"potential\s*impact(?:\s*/?\s*exposure)?"),
+        ("recommendation", r"recommendation(?:\s*(?:&|and)\s*action\s*plan)?"),
+        ("verification_evidence", r"verification\s*evidence(?:\s*for\s*closure)?"),
+    ]
+    combined = "|".join(f"(?P<{k}>{pat})" for k, pat in header_map)
+    header_re = re.compile(
+        rf"^\s*(?:\d+\.\s*)?\*{{0,2}}(?:{combined})\*{{0,2}}\s*(?::\s*(.*))?$",
+        re.IGNORECASE,
+    )
+
+    extracted: dict[str, list[str]] = {}
+    current_key: str | None = None
+    for line in raw_text.splitlines():
+        m = header_re.match(line)
         if m:
-            extracted[key] = m.group(1).strip()
-    return extracted
+            for k, _ in header_map:
+                if m.group(k) is not None:
+                    current_key = k
+                    extracted.setdefault(current_key, [])
+                    inline = (m.group(m.lastindex) or "").strip() if m.lastindex else ""
+                    if inline:
+                        extracted[current_key].append(inline)
+                    break
+        elif current_key is not None:
+            extracted[current_key].append(line)
+
+    return {k: "\n".join(v).strip() for k, v in extracted.items() if "\n".join(v).strip()}
 
 
 def _normalize_severity(raw_sev: str) -> str:
@@ -133,7 +169,7 @@ def _normalize_severity(raw_sev: str) -> str:
 
 
 class AuditEngine:
-    """Orchestrates retrieval from banking PDFs and strict 5-section audit analysis."""
+    """Orchestrates retrieval from banking PDFs and strict 9-section audit analysis."""
 
     def __init__(
         self,
@@ -164,7 +200,7 @@ class AuditEngine:
         user_prompt = (
             f"AUDITOR FINDING / OBSERVED CASE:\n{finding}\n\n"
             f"{sources_xml}\n\n"
-            "Produce the 5-section Internal Audit analysis JSON strictly following the grounding rules."
+            "Produce the 9-section Internal Audit analysis JSON strictly following the grounding rules."
         )
 
         raw_response = self.llm.generate(
@@ -178,10 +214,13 @@ class AuditEngine:
         condition = parsed.get("condition") or finding
         criteria = parsed.get("criteria") or NO_POLICY_MESSAGE
         root_cause = parsed.get("root_cause") or "Control weakness or failure to enforce established operational procedures."
+        risk_type = parsed.get("risk_type") or "Operational Risk & Compliance / Regulatory Risk"
         risk_severity = _normalize_severity(parsed.get("risk_severity", ""))
-        recommendation = parsed.get("recommendation") or "Management should investigate the root cause, remediate the control gap, and enforce compliance monitoring."
+        control_gap = parsed.get("control_gap") or "Operating Effectiveness Failure — Existing control procedure was not consistently executed or verified."
+        potential_impact = parsed.get("potential_impact") or "Potential financial exposure, control breakdown, and regulatory non-compliance if unaddressed."
+        recommendation = parsed.get("recommendation") or "Management should investigate the root cause, assign an Action Owner, remediate the control gap within 30 days, and enforce monitoring."
+        verification_evidence = parsed.get("verification_evidence") or "Signed management remediation memo, updated control logs/registers, and sample follow-up transaction testing."
 
-        # Hard programmatic safeguard: never allow cited criteria when retrieval returned nothing
         if not chunks:
             criteria = NO_POLICY_MESSAGE
         elif "policy reference not found" in criteria.lower():
@@ -191,7 +230,11 @@ class AuditEngine:
             condition=condition,
             criteria=criteria,
             root_cause=root_cause,
+            risk_type=risk_type,
             risk_severity=risk_severity,
+            control_gap=control_gap,
+            potential_impact=potential_impact,
             recommendation=recommendation,
+            verification_evidence=verification_evidence,
             retrieved_chunks=chunks,
         )

@@ -482,6 +482,7 @@ class KnowledgeBaseStore:
         ocr_engine: PdfOcrEngine | None = None,
         source_type: str = "folder",
         display_filename: str | None = None,
+        progress_callback: Any = None,
     ) -> ProcessedPdf:
         """Parse (with OCR if scanned) and index a single PDF file immediately."""
         parsed = process_pdf(
@@ -490,6 +491,7 @@ class KnowledgeBaseStore:
             chunk_overlap_chars=chunk_overlap_chars,
             ocr_engine=ocr_engine,
             display_filename=display_filename,
+            progress_callback=progress_callback,
         )
         self.ingest_processed_pdf(parsed, source_type=source_type)
         return parsed

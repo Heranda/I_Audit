@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
 import json
@@ -74,7 +75,7 @@ class PdfOcrEngine:
     def __init__(
         self,
         provider: str = "auto",
-        dpi: int = 220,
+        dpi: int = 150,
         language: str = "eng",
         gemini_api_key: str = "",
         gemini_model: str = "gemini-3.8-flash",
@@ -96,9 +97,12 @@ class PdfOcrEngine:
         return self._gemini_client
 
     def ocr_page(self, page: pymupdf.Page) -> str:
-        """Render a PDF page to an image and run OCR."""
+        """Render a PDF page to a grayscale image and run OCR with minimal memory footprint."""
         pix = page.get_pixmap(dpi=self.dpi, colorspace=pymupdf.csGRAY)
-        img_bytes = pix.tobytes("png")
+        try:
+            img_bytes = pix.tobytes("png")
+        finally:
+            del pix
 
         use_tesseract = self.provider == "tesseract" or (
             self.provider == "auto" and self._tesseract_available
@@ -111,7 +115,11 @@ class PdfOcrEngine:
                 import pytesseract
 
                 with Image.open(io.BytesIO(img_bytes)) as img:
-                    text = pytesseract.image_to_string(img, lang=self.language, config="--psm 6")
+                    text = pytesseract.image_to_string(
+                        img,
+                        lang=self.language,
+                        config="--oem 1 --psm 6",
+                    )
                     return (text or "").strip()
             except Exception as exc:
                 self.logger.warning("Tesseract OCR failed on page %d: %s", page.number + 1, exc)
@@ -288,6 +296,7 @@ def process_pdf(
     ocr_engine: PdfOcrEngine | None = None,
     ocr_callback: Callable[[pymupdf.Page], str] | None = None,
     display_filename: str | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
 ) -> ProcessedPdf:
     """Extract text (with automatic OCR for scanned pages) preserving exact page numbers & headings."""
     filename = display_filename or pdf_path.name
@@ -317,6 +326,13 @@ def process_pdf(
                 ocr_warning_pages.append(page_num)
 
             page_texts.append(raw_text)
+            if progress_callback is not None:
+                try:
+                    progress_callback(page_num, total_pages, len(ocr_pages))
+                except Exception:
+                    pass
+            if page_num % 5 == 0:
+                gc.collect()
 
         first_page_text = page_texts[0] if page_texts else ""
         doc_title = _detect_doc_title(doc, filename, cat, first_page_text=first_page_text)

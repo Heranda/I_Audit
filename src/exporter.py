@@ -43,10 +43,10 @@ def export_working_paper_docx(
 
     doc = Document()
     for sec in doc.sections:
-        sec.top_margin = Inches(0.75)
-        sec.bottom_margin = Inches(0.75)
-        sec.left_margin = Inches(0.8)
-        sec.right_margin = Inches(0.8)
+        sec.top_margin = Inches(0.65)
+        sec.bottom_margin = Inches(0.65)
+        sec.left_margin = Inches(0.75)
+        sec.right_margin = Inches(0.75)
 
     title_p = doc.add_paragraph()
     title_run = title_p.add_run("INTERNAL AUDIT WORKING PAPER")
@@ -55,18 +55,19 @@ def export_working_paper_docx(
     title_run.font.color.rgb = RGBColor(0x1B, 0x36, 0x5D)
 
     sub_p = doc.add_paragraph()
-    sub_run = sub_p.add_run("Observation, Policy Criteria & Management Action Memo (Confidential)")
+    sub_run = sub_p.add_run("Observation, Risk Assessment, Policy Criteria & Management Action Memo (Confidential)")
     sub_run.italic = True
     sub_run.font.size = Pt(10)
     sub_run.font.color.rgb = RGBColor(0x55, 0x60, 0x70)
 
     # Metadata grid
-    meta_tbl = doc.add_table(rows=2, cols=4)
+    meta_tbl = doc.add_table(rows=3, cols=4)
     meta_tbl.style = "Table Grid"
     meta_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     meta_data = [
         ("Working Paper Ref:", wp_ref, "Date (UTC):", now.strftime("%Y-%m-%d %H:%M")),
         ("Prepared By:", auditor_label, "Risk Rating:", severity.upper()),
+        ("Risk Type:", report.risk_type, "Control Gap:", report.control_gap.split("—")[0].strip()),
     ]
     for r_idx, row_vals in enumerate(meta_data):
         for c_idx, val in enumerate(row_vals):
@@ -80,35 +81,39 @@ def export_working_paper_docx(
 
     doc.add_paragraph().paragraph_format.space_after = Pt(4)
 
-    # Five-section Finding Table
-    finding_tbl = doc.add_table(rows=5, cols=2)
-    finding_tbl.style = "Table Grid"
-    finding_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-
+    # Nine-section Finding Table
     sections = [
         ("1. Condition", report.condition),
         ("2. Criteria", report.criteria),
         ("3. Root Cause", report.root_cause),
-        ("4. Risk / Severity Level", report.risk_severity),
-        ("5. Recommendation", report.recommendation),
+        ("4. Risk Type", report.risk_type),
+        ("5. Risk / Severity Level", report.risk_severity),
+        ("6. Control Gap Classification", report.control_gap),
+        ("7. Potential Impact / Exposure", report.potential_impact),
+        ("8. Recommendation & Action Plan", report.recommendation),
+        ("9. Verification Evidence for Closure", report.verification_evidence),
     ]
+
+    finding_tbl = doc.add_table(rows=len(sections), cols=2)
+    finding_tbl.style = "Table Grid"
+    finding_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
 
     for idx, (label, body) in enumerate(sections):
         row = finding_tbl.rows[idx]
         c0, c1 = row.cells[0], row.cells[1]
-        c0.width = Inches(1.85)
+        c0.width = Inches(1.95)
         c1.width = Inches(5.05)
 
         _set_cell_shading(c0, "1B365D")
         p0 = c0.paragraphs[0]
         r0 = p0.add_run(label)
         r0.bold = True
-        r0.font.size = Pt(10)
+        r0.font.size = Pt(9.5)
         r0.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
         p1 = c1.paragraphs[0]
         r1 = p1.add_run(body)
-        r1.font.size = Pt(10)
+        r1.font.size = Pt(9.5)
 
     doc.add_paragraph().paragraph_format.space_after = Pt(6)
 
@@ -129,7 +134,7 @@ def export_working_paper_docx(
     for idx, (k, v) in enumerate(mgmt_rows):
         row = mgmt_tbl.rows[idx]
         row.cells[0].width = Inches(2.2)
-        row.cells[1].width = Inches(4.7)
+        row.cells[1].width = Inches(4.8)
         _set_cell_shading(row.cells[0], "EEF2F7")
         rk = row.cells[0].paragraphs[0].add_run(k)
         rk.bold = True
@@ -194,12 +199,16 @@ def export_issue_tracker_xlsx(
         "Ref ID",
         "Date (UTC)",
         "Auditor",
+        "Risk Type",
         "Severity",
+        "Control Gap",
         "1. Condition",
         "2. Criteria",
         "3. Root Cause",
-        "4. Risk Justification",
-        "5. Recommendation",
+        "5. Risk Justification",
+        "7. Potential Impact",
+        "8. Recommendation & Action Plan",
+        "9. Verification Evidence",
         "Action Owner",
         "Target Date",
         "Status",
@@ -217,18 +226,22 @@ def export_issue_tracker_xlsx(
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         cell.border = border
-    ws.row_dimensions[1].height = 28
+    ws.row_dimensions[1].height = 30
 
     row_vals = [
         wp_ref,
         now.strftime("%Y-%m-%d %H:%M"),
         auditor_label,
+        report.risk_type,
         severity,
+        report.control_gap,
         report.condition,
         report.criteria,
         report.root_cause,
         report.risk_severity,
+        report.potential_impact,
         report.recommendation,
+        report.verification_evidence,
         "",
         "",
         "Open",
@@ -251,13 +264,13 @@ def export_issue_tracker_xlsx(
         cell.font = Font(name="Calibri", size=10)
         cell.alignment = Alignment(vertical="top", wrap_text=True)
         cell.border = border
-        if col_idx == 4:
+        if col_idx == 5:
             cell.fill = sev_fills.get(severity, sev_fills["Medium"])
             cell.font = sev_fonts.get(severity, sev_fonts["Medium"])
             cell.alignment = Alignment(horizontal="center", vertical="top")
 
-    ws.row_dimensions[2].height = 110
-    col_widths = [20, 18, 18, 12, 36, 40, 34, 34, 40, 20, 14, 12]
+    ws.row_dimensions[2].height = 120
+    col_widths = [20, 18, 16, 24, 12, 26, 36, 40, 34, 34, 34, 40, 34, 18, 14, 12]
     for idx, width in enumerate(col_widths, start=1):
         col_letter = ws.cell(row=1, column=idx).column_letter
         ws.column_dimensions[col_letter].width = width
