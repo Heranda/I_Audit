@@ -1,0 +1,30 @@
+# Core Telegram Bot (v22+ with webhook support for Render)
+python-telegram-bot[webhooks]>=22.0,<23.0
+
+# PDF Parsing & Scanned Image OCR
+pymupdf>=1.25.0
+pytesseract>=0.3.13
+Pillow>=10.4.0
+
+# Free-Tier AI SDKs (Google Gemini & Groq / OpenAI-compatible)
+google-genai>=1.0.0
+openai>=1.50.0
+
+# Lightweight Local Hybrid Search (BM25 + NumPy Vector Math)
+rank-bm25>=0.2.2
+numpy>=1.26.0
+
+# Audit Working Paper Export (.docx & .xlsx)
+python-docx>=1.1.2
+openpyxl>=3.1.5
+
+# Confidentiality & Cloud Persistence (Render + Neon/Supabase Free Postgres)
+cryptography>=43.0.0
+psycopg[binary]>=3.2.0
+
+# Configuration & Utilities
+python-dotenv>=1.0.1
+
+# Optional: Testing & Sample PDF Generation
+pytest>=8.0.0
+reportlab>=4.2.0

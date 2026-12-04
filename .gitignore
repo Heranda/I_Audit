@@ -1,0 +1,24 @@
+# Secrets & local environment
+.env
+*.env.local
+
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Generated database & logs
+data/*.db
+data/*.db-journal
+logs/*.log
+
+# Uploaded bank PDFs (keep sensitive internal policies out of Git!)
+knowledge_base/*.pdf
+!knowledge_base/.gitkeep
+
+# OS & IDE files
+.DS_Store
+.vscode/
+.idea/
+.pytest_cache/

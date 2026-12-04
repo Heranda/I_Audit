@@ -1,0 +1,132 @@
+# Bank Internal Audit Assistant — Telegram Bot
+
+A zero-budget, production-ready **Internal Audit Assistant Telegram Bot** designed for banking internal auditors. It ingests internal bank policies, SOPs, and National Bank directives (**including scanned image PDFs via OCR**), keeps raw PDF files strictly confidential, evaluates branch or department audit observations into the 5 standard audit report sections, and exports formatted **Audit Working Papers (`.docx` & `.xlsx`)**.
+
+1. **Condition**
+2. **Criteria** *(strictly cited from uploaded PDFs with Document Title, Section/Article, and Page Number — or `"Policy reference not found in uploaded documents."`)*
+3. **Root Cause**
+4. **Risk / Severity Level** *(High / Medium / Low + justification)*
+5. **Recommendation**
+
+---
+
+## Key Features Built In
+
+- **Scanned Image PDF OCR (English):** Automatically detects image-only scanned PDF pages and extracts text using local **Tesseract OCR** (`tesseract-ocr-eng`, zero API cost, included in `Dockerfile`) with optional Gemini Vision fallback.
+- **Confidential PDF Handling (Zero File Retention):**
+  - Admins (`ADMIN_USER_IDS`) and authorized personnel (`ALLOWED_USER_IDS` when `ALLOW_AUTHORIZED_UPLOADS=true`, or `UPLOADER_USER_IDS`) can upload PDFs directly in Telegram.
+  - Raw PDF files are processed in a temporary file and **securely overwritten & deleted immediately** after indexing (`DELETE_RAW_PDF_AFTER_INGEST=true`)—no one can view or download the raw PDF files through the bot or from server disk.
+  - Optional **AES encryption at rest** (`KB_ENCRYPTION_KEY`) encrypts stored policy text chunks inside the database.
+- **Audit Working Paper Export (`.docx` & `.xlsx`):** Every finding includes inline buttons (`📄 Export Working Paper (.docx)` and `📊 Export Issue Tracker (.xlsx)`) plus `/export_docx` and `/export_xlsx` commands, generated purely in memory.
+- **Render Free Tier Ready (`Dockerfile` + `render.yaml`):** Supports Telegram **Webhook mode** (`WEBHOOK_URL`) so Render auto-wakes when an auditor messages the bot, and **PostgreSQL (`DATABASE_URL`)** so your indexed knowledge base survives Render's ephemeral disk resets.
+
+---
+
+## Folder Structure
+
+```text
+bank_audit_bot/
+├── Dockerfile                   # Render-ready image with Tesseract OCR (eng) & Python 3.12
+├── render.yaml                  # Render Blueprint (Free Docker Web Service)
+├── .env.example                 # Environment variable template
+├── .gitignore                   # Excludes .env, PDFs, DB, and logs from Git
+├── requirements.txt             # Python dependencies
+├── run_bot.py                   # Entry point (Webhook on Render or Polling locally)
+├── knowledge_base/              # Optional local folder for bulk CLI ingestion
+├── data/                        # Local SQLite fallback (when DATABASE_URL is empty)
+├── logs/                        # Security & access audit trail (audit_bot.log)
+├── scripts/
+│   ├── ingest.py                # CLI tool for indexing, updating, listing & searching PDFs
+│   └── create_sample_pdfs.py    # Generates 2 sample banking PDFs for testing
+├── src/
+│   ├── config.py                # Env configuration loader & validator
+│   ├── security.py              # User ID whitelist, Uploader/Admin RBAC, AES chunk encryption
+│   ├── pdf_processor.py         # Page/section PDF extractor + Scanned PDF OCR engine
+│   ├── embeddings.py            # Google Gemini free-tier embeddings (+ local fallback)
+│   ├── vector_store.py          # SQLite & PostgreSQL Hybrid Vector + BM25 RRF engine
+│   ├── llm_client.py            # Free-tier LLM wrapper (Gemini / Groq / local Ollama)
+│   ├── audit_engine.py          # Grounded RAG prompt & strict 5-section report renderer
+│   ├── exporter.py              # In-memory .docx Working Paper & .xlsx Issue Tracker
+│   └── bot.py                   # Telegram handlers (Webhook/Polling, OCR upload, exports)
+└── tests/
+    └── test_audit_bot.py        # Automated test suite (pytest)
+```
+
+---
+
+## Setup Guide: What You Need & How to Deploy on Render (100% Free)
+
+### Step 1: Gather Your 4 Free Credentials
+1. **Telegram Bot Token (`TELEGRAM_BOT_TOKEN`):**
+   - Message **`@BotFather`** on Telegram → `/newbot` → copy the token.
+2. **Authorized User IDs (`ALLOWED_USER_IDS`, `ADMIN_USER_IDS`):**
+   - Have each authorized auditor and admin message **`@userinfobot`** on Telegram to get their numeric `Id`.
+   - Put all authorized auditors' IDs in `ALLOWED_USER_IDS`, and lead auditor/IT admin IDs in `ADMIN_USER_IDS`.
+   - With `ALLOW_AUTHORIZED_UPLOADS=true`, both Admins and authorized personnel can upload PDFs; only Admins can run `/delete_doc` or `/reload`.
+3. **Free AI API Key (`GEMINI_API_KEY`):**
+   - Go to **[Google AI Studio](https://aistudio.google.com/apikey)** → **Create API Key** (free tier: `gemini-3.8-flash` + `gemini-embedding-001`, no credit card required).
+   - *(Alternative: Groq Free Tier `GROQ_API_KEY` with `LLM_PROVIDER=groq` and `GROQ_CHAT_MODEL=openai/gpt-oss-120b`.)*
+4. **Free Persistent Cloud Database (Supabase REST API — Critical for Render Free Tier!):**
+   - Render Free Web Services wipe local disk files whenever they spin down or redeploy, and Render's free Postgres expires after 30 days.
+   - To keep your uploaded bank policies permanently at **$0/month**, create a free **[Supabase](https://supabase.com)** project, open **SQL Editor**, paste and run `scripts/supabase_schema.sql`, and set `SUPABASE_API_URL` + `SUPABASE_SECRET_KEY` in Render. (Or alternatively set `DATABASE_URL` for Neon/Postgres.)
+
+### Step 2: Deploy to Render
+1. Push this `bank_audit_bot/` repository to a **private** GitHub/GitLab repository (`.gitignore` already blocks `.env`, `.db`, `.log`, and `.pdf` files).
+2. In **Render Dashboard**, click **New + → Blueprint** (or **New Web Service → Docker**) and select your repo.
+3. Add these Environment Variables in Render:
+   - `TELEGRAM_BOT_TOKEN` = your BotFather token
+   - `ALLOWED_USER_IDS` = comma-separated numeric IDs
+   - `ADMIN_USER_IDS` = comma-separated admin IDs
+   - `ALLOW_AUTHORIZED_UPLOADS` = `true`
+   - `DELETE_RAW_PDF_AFTER_INGEST` = `true`
+   - `KB_ENCRYPTION_KEY` = any strong random passphrase (encrypts stored chunks in Supabase)
+   - `LLM_PROVIDER` = `groq` (with `GROQ_API_KEY` & `GROQ_CHAT_MODEL=openai/gpt-oss-120b`) or `gemini` (with `GEMINI_API_KEY`)
+   - `SUPABASE_API_URL` = `https://<your-project>.supabase.co/rest/v1/`
+   - `SUPABASE_SECRET_KEY` = your Supabase secret key (`sb_secret_...`)
+   - `WEBHOOK_URL` = your Render service URL (e.g., `https://bank-internal-audit-bot.onrender.com` — copy it from Render right after the first deploy and trigger a redeploy!)
+4. **How Render Free Tier Auto-Wake Works:** Because `WEBHOOK_URL` is set, Telegram automatically wakes your Render service whenever an authorized auditor sends a message or uploads a PDF (first wake after 15 min idle takes ~30–50 seconds).
+
+---
+
+## Running Locally (Optional)
+
+```bash
+cd bank_audit_bot
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Fill in .env (leave WEBHOOK_URL empty for local polling)
+pytest -v
+python run_bot.py
+```
+
+---
+
+## Uploading & Managing Confidential PDFs
+
+### Method A: Directly in Telegram (Admins & Authorized Personnel)
+1. Open your private chat with the bot and attach any `.pdf` (native or scanned image PDF, up to 20 MB).
+2. The bot runs English OCR automatically on scanned pages, indexes the citations into your encrypted Postgres DB, **shreds the raw PDF from server disk immediately**, and deletes the chat attachment where Telegram permissions permit.
+3. No command exists to download or view the original PDF file.
+
+### Method B: Bulk Pre-Ingestion from Your PC (For Very Large Scanned PDFs)
+If you have many large 100+ page scanned directives, you can pre-index them from your own PC straight into your Neon/Supabase `DATABASE_URL`:
+1. Install Tesseract OCR locally, place PDFs in `knowledge_base/`, set `DATABASE_URL` and `KB_ENCRYPTION_KEY` in your local `.env`.
+2. Run `python scripts/ingest.py`.
+3. Render immediately sees all indexed documents without using Render's 512 MB RAM for bulk OCR!
+
+---
+
+## Auditor Commands
+
+| Command | Access | Description |
+| :--- | :--- | :--- |
+| *(Send finding text)* | Authorized | Runs 5-section audit analysis + shows `.docx` / `.xlsx` export buttons |
+| *(Send `.pdf` file)* | Admin & Authorized Uploaders | Confidentially OCRs, indexes, and purges raw PDF |
+| `/export_docx` | Authorized | Exports latest finding as a formatted Word Working Paper (`.docx`) |
+| `/export_xlsx` | Authorized | Exports latest finding as a color-coded Excel Issue Tracker (`.xlsx`) |
+| `/list_docs` | Authorized | Lists indexed policy titles & page counts (never exposes files) |
+| `/search <keywords>` | Authorized | Quick lookup of matching policy citations & page numbers |
+| `/delete_doc <file>` | Admin only | Permanently deletes a policy from the knowledge base |
+| `/reload` | Admin only | Syncs folder-based PDFs while preserving Telegram-uploaded docs |

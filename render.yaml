@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: bank-internal-audit-bot
+    runtime: docker
+    plan: free
+    region: frankfurt
+    autoDeploy: true
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ALLOWED_USER_IDS
+        sync: false
+      - key: ADMIN_USER_IDS
+        sync: false
+      - key: ALLOW_AUTHORIZED_UPLOADS
+        value: "true"
+      - key: DELETE_RAW_PDF_AFTER_INGEST
+        value: "true"
+      - key: DELETE_UPLOADED_PDF_MESSAGE
+        value: "true"
+      - key: KB_ENCRYPTION_KEY
+        generateValue: true
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_CHAT_MODEL
+        value: openai/gpt-oss-120b
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OCR_PROVIDER
+        value: auto
+      - key: OCR_LANGUAGE
+        value: eng
+      - key: SUPABASE_API_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false
+      - key: PORT
+        value: "10000"

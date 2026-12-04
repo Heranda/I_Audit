@@ -1,0 +1,789 @@
+"""Hybrid Vector + BM25 Knowledge Base supporting SQLite, PostgreSQL, and Supabase REST API."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import math
+import re
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+from rank_bm25 import BM25Okapi
+
+from .embeddings import EmbeddingClient
+from .pdf_processor import PdfOcrEngine, ProcessedPdf, compute_file_hash, process_pdf
+from .security import ChunkEncryptor
+
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
+    "in", "is", "it", "its", "of", "on", "or", "that", "the", "to", "was", "were",
+    "will", "with", "this", "these", "those", "there", "their", "they", "them",
+    "we", "our", "you", "your", "can", "could", "should", "would", "may", "might",
+    "had", "have", "been", "being", "not", "no", "but", "if", "into", "over",
+    "under", "per", "any", "all", "such", "than", "then", "also", "only", "during",
+    "observed", "branch", "department", "auditor", "audit", "finding", "found",
+}
+
+
+def tokenize_banking_text(text: str, drop_stopwords: bool = True) -> list[str]:
+    """Tokenize text while preserving directive codes (SBB/78/2021), section numbers, and amounts."""
+    normalized = re.sub(r"(?<=\d),(?=\d)", "", text.lower())
+    raw_tokens = re.findall(r"[a-z0-9]+(?:[./\-][a-z0-9]+)*", normalized)
+    tokens: list[str] = []
+    for tok in raw_tokens:
+        if drop_stopwords and tok in _STOPWORDS:
+            continue
+        if len(tok) < 2 and not tok.isdigit():
+            continue
+        tokens.append(tok)
+        if "/" in tok or "-" in tok:
+            for sub in re.split(r"[/\-]", tok):
+                if len(sub) >= 2 and sub not in _STOPWORDS:
+                    tokens.append(sub)
+    return tokens
+
+
+@dataclass
+class DocumentRecord:
+    doc_id: int
+    filename: str
+    doc_title: str
+    file_hash: str
+    total_pages: int
+    chunk_count: int
+    ocr_warning_pages: list[int]
+    source_type: str
+    indexed_at: str
+
+
+@dataclass
+class RetrievedChunk:
+    chunk_id: int
+    doc_title: str
+    filename: str
+    page_number: int
+    section_heading: str
+    content: str
+    score: float
+    bm25_score: float
+    semantic_score: float
+
+
+@dataclass
+class SyncReport:
+    added: list[str]
+    updated: list[str]
+    skipped: list[str]
+    removed: list[str]
+    warnings: list[str]
+
+
+class KnowledgeBaseStore:
+    """Persistent hybrid search store backed by Supabase REST, PostgreSQL, or SQLite."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        embedding_client: EmbeddingClient | None = None,
+        database_url: str = "",
+        supabase_api_url: str = "",
+        supabase_secret_key: str = "",
+        encryptor: ChunkEncryptor | None = None,
+        http_client: httpx.Client | None = None,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.db_path = db_path
+        self.database_url = (database_url or "").strip()
+        self.supabase_api_url = (supabase_api_url or "").strip().rstrip("/")
+        if self.supabase_api_url and not self.supabase_api_url.endswith("/rest/v1"):
+            self.supabase_api_url = f"{self.supabase_api_url}/rest/v1"
+        self.supabase_secret_key = (supabase_secret_key or "").strip()
+
+        self.is_supabase = bool(self.supabase_api_url and self.supabase_secret_key)
+        self.is_postgres = (not self.is_supabase) and self.database_url.startswith(
+            ("postgres://", "postgresql://")
+        )
+        if not self.is_supabase and not self.is_postgres:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self.embedding_client = embedding_client or EmbeddingClient()
+        self.encryptor = encryptor or ChunkEncryptor()
+        self.logger = logger or logging.getLogger("bank_audit_bot")
+        self._http = http_client or (
+            httpx.Client(timeout=30.0) if self.is_supabase else None
+        )
+        self._init_db()
+
+    @property
+    def backend_name(self) -> str:
+        if self.is_supabase:
+            return "supabase"
+        if self.is_postgres:
+            return "postgres"
+        return "sqlite"
+
+    def _sb_headers(self, prefer: str | None = None) -> dict[str, str]:
+        headers = {
+            "apikey": self.supabase_secret_key,
+            "Authorization": f"Bearer {self.supabase_secret_key}",
+            "Content-Type": "application/json",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
+    def _sb_request(
+        self,
+        method: str,
+        table: str,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        prefer: str | None = None,
+    ) -> httpx.Response:
+        assert self._http is not None
+        url = f"{self.supabase_api_url}/{table}"
+        resp = self._http.request(
+            method,
+            url,
+            headers=self._sb_headers(prefer=prefer),
+            params=params,
+            json=json_body,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Supabase REST error ({resp.status_code}) on {table}: {resp.text[:300]}"
+            )
+        return resp
+
+    def _connect(self) -> Any:
+        if self.is_postgres:
+            import psycopg
+            from psycopg.rows import dict_row
+
+            return psycopg.connect(self.database_url, row_factory=dict_row)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+
+    def _ph(self, count: int = 1) -> str:
+        mark = "%s" if self.is_postgres else "?"
+        return ", ".join([mark] * count)
+
+    def _init_db(self) -> None:
+        if self.is_supabase:
+            try:
+                self._sb_request("GET", "documents", params={"select": "doc_id", "limit": "1"})
+            except Exception as exc:
+                self.logger.warning(
+                    "Supabase tables check failed (run scripts/supabase_schema.sql in Supabase SQL Editor): %s",
+                    exc,
+                )
+            return
+
+        with self._connect() as conn:
+            if self.is_postgres:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kb_meta (
+                            key TEXT PRIMARY KEY,
+                            value TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS documents (
+                            doc_id SERIAL PRIMARY KEY,
+                            filename TEXT UNIQUE NOT NULL,
+                            doc_title TEXT NOT NULL,
+                            file_hash TEXT NOT NULL,
+                            total_pages INTEGER NOT NULL,
+                            chunk_count INTEGER NOT NULL,
+                            ocr_warning_pages TEXT NOT NULL DEFAULT '[]',
+                            source_type TEXT NOT NULL DEFAULT 'folder',
+                            indexed_at TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS chunks (
+                            chunk_id SERIAL PRIMARY KEY,
+                            doc_id INTEGER NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+                            page_number INTEGER NOT NULL,
+                            section_heading TEXT NOT NULL,
+                            chunk_index INTEGER NOT NULL,
+                            content TEXT NOT NULL,
+                            embedding BYTEA
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
+                        """
+                    )
+                conn.commit()
+            else:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS kb_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS documents (
+                        doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        filename TEXT UNIQUE NOT NULL,
+                        doc_title TEXT NOT NULL,
+                        file_hash TEXT NOT NULL,
+                        total_pages INTEGER NOT NULL,
+                        chunk_count INTEGER NOT NULL,
+                        ocr_warning_pages TEXT NOT NULL DEFAULT '[]',
+                        source_type TEXT NOT NULL DEFAULT 'folder',
+                        indexed_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS chunks (
+                        chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        doc_id INTEGER NOT NULL,
+                        page_number INTEGER NOT NULL,
+                        section_heading TEXT NOT NULL,
+                        chunk_index INTEGER NOT NULL,
+                        content TEXT NOT NULL,
+                        embedding BLOB,
+                        FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
+                    """
+                )
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+                if "source_type" not in cols:
+                    conn.execute("ALTER TABLE documents ADD COLUMN source_type TEXT NOT NULL DEFAULT 'folder'")
+                    conn.commit()
+
+    def _get_meta(self, conn: Any, key: str) -> str | None:
+        if self.is_supabase:
+            resp = self._sb_request("GET", "kb_meta", params={"key": f"eq.{key}", "select": "value"})
+            rows = resp.json()
+            return str(rows[0]["value"]) if rows else None
+        p = self._ph()
+        row = conn.execute(f"SELECT value FROM kb_meta WHERE key = {p}", (key,)).fetchone()
+        return str(row["value"]) if row else None
+
+    def _set_meta(self, conn: Any, key: str, value: str) -> None:
+        if self.is_supabase:
+            self._sb_request(
+                "POST",
+                "kb_meta",
+                json_body={"key": key, "value": value},
+                prefer="resolution=merge-duplicates",
+            )
+            return
+        p = self._ph(2)
+        conn.execute(
+            f"INSERT INTO kb_meta(key, value) VALUES ({p}) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def list_documents(self) -> list[DocumentRecord]:
+        if self.is_supabase:
+            resp = self._sb_request(
+                "GET",
+                "documents",
+                params={
+                    "select": "doc_id,filename,doc_title,file_hash,total_pages,chunk_count,ocr_warning_pages,source_type,indexed_at",
+                    "order": "filename.asc",
+                },
+            )
+            rows = resp.json()
+        else:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT doc_id, filename, doc_title, file_hash, total_pages, chunk_count, "
+                    "ocr_warning_pages, source_type, indexed_at "
+                    "FROM documents ORDER BY filename ASC"
+                ).fetchall()
+
+        records: list[DocumentRecord] = []
+        for r in rows:
+            try:
+                warn_pages = json.loads(r["ocr_warning_pages"] or "[]")
+            except Exception:
+                warn_pages = []
+            records.append(
+                DocumentRecord(
+                    doc_id=int(r["doc_id"]),
+                    filename=str(r["filename"]),
+                    doc_title=str(r["doc_title"]),
+                    file_hash=str(r["file_hash"]),
+                    total_pages=int(r["total_pages"]),
+                    chunk_count=int(r["chunk_count"]),
+                    ocr_warning_pages=[int(p) for p in warn_pages],
+                    source_type=str(r["source_type"] or "folder"),
+                    indexed_at=str(r["indexed_at"]),
+                )
+            )
+        return records
+
+    def delete_document(self, filename: str) -> bool:
+        if self.is_supabase:
+            resp = self._sb_request(
+                "DELETE",
+                "documents",
+                params={"filename": f"eq.{filename}"},
+                prefer="return=representation",
+            )
+            return len(resp.json()) > 0
+
+        p = self._ph()
+        with self._connect() as conn:
+            cur = conn.execute(f"DELETE FROM documents WHERE filename = {p}", (filename,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def clear_all(self) -> None:
+        if self.is_supabase:
+            self._sb_request("DELETE", "chunks", params={"chunk_id": "gte.0"})
+            self._sb_request("DELETE", "documents", params={"doc_id": "gte.0"})
+            return
+
+        with self._connect() as conn:
+            conn.execute("DELETE FROM chunks")
+            conn.execute("DELETE FROM documents")
+            conn.commit()
+
+    def ingest_processed_pdf(self, parsed: ProcessedPdf, source_type: str = "folder") -> None:
+        """Store a parsed PDF and its embeddings (optionally encrypted at rest)."""
+        embed_texts = [
+            f"Document: {parsed.doc_title}\nSection: {c.section_heading}\nPage: {c.page_number}\n{c.content}"
+            for c in parsed.chunks
+        ]
+        vectors: list[np.ndarray] | None = None
+        if embed_texts and self.embedding_client.is_semantic_enabled:
+            vectors = self.embedding_client.embed_documents(embed_texts)
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        if self.is_supabase:
+            self._sb_request("DELETE", "documents", params={"filename": f"eq.{parsed.filename}"})
+            doc_resp = self._sb_request(
+                "POST",
+                "documents",
+                json_body={
+                    "filename": parsed.filename,
+                    "doc_title": parsed.doc_title,
+                    "file_hash": parsed.file_hash,
+                    "total_pages": parsed.total_pages,
+                    "chunk_count": len(parsed.chunks),
+                    "ocr_warning_pages": json.dumps(parsed.ocr_warning_pages),
+                    "source_type": source_type,
+                    "indexed_at": now_iso,
+                },
+                prefer="return=representation",
+            )
+            doc_id = int(doc_resp.json()[0]["doc_id"])
+
+            payloads = []
+            for idx, chunk in enumerate(parsed.chunks):
+                emb_b64 = (
+                    base64.b64encode(vectors[idx].tobytes()).decode("ascii")
+                    if (vectors is not None and idx < len(vectors))
+                    else None
+                )
+                payloads.append(
+                    {
+                        "doc_id": doc_id,
+                        "page_number": chunk.page_number,
+                        "section_heading": self.encryptor.encrypt(chunk.section_heading),
+                        "chunk_index": chunk.chunk_index,
+                        "content": self.encryptor.encrypt(chunk.content),
+                        "embedding_b64": emb_b64,
+                    }
+                )
+            for start in range(0, len(payloads), 200):
+                self._sb_request("POST", "chunks", json_body=payloads[start : start + 200])
+
+            self._set_meta(None, "embed_model", self.embedding_client.active_model_label)
+            return
+
+        with self._connect() as conn:
+            p1 = self._ph()
+            conn.execute(f"DELETE FROM documents WHERE filename = {p1}", (parsed.filename,))
+
+            p8 = self._ph(8)
+            insert_doc_sql = (
+                f"INSERT INTO documents "
+                f"(filename, doc_title, file_hash, total_pages, chunk_count, ocr_warning_pages, source_type, indexed_at) "
+                f"VALUES ({p8})"
+            )
+            if self.is_postgres:
+                insert_doc_sql += " RETURNING doc_id"
+                row = conn.execute(
+                    insert_doc_sql,
+                    (
+                        parsed.filename,
+                        parsed.doc_title,
+                        parsed.file_hash,
+                        parsed.total_pages,
+                        len(parsed.chunks),
+                        json.dumps(parsed.ocr_warning_pages),
+                        source_type,
+                        now_iso,
+                    ),
+                ).fetchone()
+                doc_id = int(row["doc_id"])
+            else:
+                cur = conn.execute(
+                    insert_doc_sql,
+                    (
+                        parsed.filename,
+                        parsed.doc_title,
+                        parsed.file_hash,
+                        parsed.total_pages,
+                        len(parsed.chunks),
+                        json.dumps(parsed.ocr_warning_pages),
+                        source_type,
+                        now_iso,
+                    ),
+                )
+                doc_id = int(cur.lastrowid)
+
+            rows_to_insert = []
+            for idx, chunk in enumerate(parsed.chunks):
+                emb_blob = vectors[idx].tobytes() if (vectors is not None and idx < len(vectors)) else None
+                rows_to_insert.append(
+                    (
+                        doc_id,
+                        chunk.page_number,
+                        self.encryptor.encrypt(chunk.section_heading),
+                        chunk.chunk_index,
+                        self.encryptor.encrypt(chunk.content),
+                        emb_blob,
+                    )
+                )
+
+            p6 = self._ph(6)
+            insert_chunk_sql = (
+                f"INSERT INTO chunks (doc_id, page_number, section_heading, chunk_index, content, embedding) "
+                f"VALUES ({p6})"
+            )
+            if self.is_postgres:
+                with conn.cursor() as cur:
+                    cur.executemany(insert_chunk_sql, rows_to_insert)
+            else:
+                conn.executemany(insert_chunk_sql, rows_to_insert)
+
+            self._set_meta(conn, "embed_model", self.embedding_client.active_model_label)
+            conn.commit()
+
+    def ingest_pdf_file(
+        self,
+        pdf_path: Path,
+        chunk_size_chars: int = 1000,
+        chunk_overlap_chars: int = 150,
+        ocr_engine: PdfOcrEngine | None = None,
+        source_type: str = "folder",
+        display_filename: str | None = None,
+    ) -> ProcessedPdf:
+        """Parse (with OCR if scanned) and index a single PDF file immediately."""
+        parsed = process_pdf(
+            pdf_path,
+            chunk_size_chars=chunk_size_chars,
+            chunk_overlap_chars=chunk_overlap_chars,
+            ocr_engine=ocr_engine,
+            display_filename=display_filename,
+        )
+        self.ingest_processed_pdf(parsed, source_type=source_type)
+        return parsed
+
+    def sync_directory(
+        self,
+        kb_dir: Path,
+        chunk_size_chars: int = 1000,
+        chunk_overlap_chars: int = 150,
+        rebuild: bool = False,
+        ocr_engine: PdfOcrEngine | None = None,
+    ) -> SyncReport:
+        """Incrementally sync folder-based PDFs while preserving confidential Telegram-uploaded docs."""
+        kb_dir.mkdir(parents=True, exist_ok=True)
+        pdf_files = sorted(kb_dir.glob("*.pdf"), key=lambda p: p.name.lower())
+        disk_names = {p.name for p in pdf_files}
+
+        report = SyncReport(added=[], updated=[], skipped=[], removed=[], warnings=[])
+
+        if self.is_supabase:
+            stored_embed_model = self._get_meta(None, "embed_model")
+            docs = self.list_documents()
+            existing_hashes = {d.filename: d.file_hash for d in docs}
+            folder_docs = {d.filename for d in docs if d.source_type == "folder"}
+        else:
+            with self._connect() as conn:
+                stored_embed_model = self._get_meta(conn, "embed_model")
+                existing_rows = conn.execute(
+                    "SELECT filename, file_hash, source_type FROM documents"
+                ).fetchall()
+                existing_hashes = {str(r["filename"]): str(r["file_hash"]) for r in existing_rows}
+                folder_docs = {
+                    str(r["filename"]) for r in existing_rows if (r["source_type"] or "folder") == "folder"
+                }
+
+        force_reembed = rebuild or (
+            stored_embed_model is not None
+            and stored_embed_model != self.embedding_client.active_model_label
+            and self.embedding_client.is_semantic_enabled
+        )
+        if rebuild:
+            self.clear_all()
+            existing_hashes = {}
+            folder_docs = set()
+
+        for old_name in sorted(folder_docs - disk_names):
+            if self.delete_document(old_name):
+                report.removed.append(old_name)
+
+        for pdf_path in pdf_files:
+            file_hash = compute_file_hash(pdf_path)
+            if not force_reembed and existing_hashes.get(pdf_path.name) == file_hash:
+                report.skipped.append(pdf_path.name)
+                continue
+
+            is_update = pdf_path.name in existing_hashes
+            parsed = self.ingest_pdf_file(
+                pdf_path,
+                chunk_size_chars=chunk_size_chars,
+                chunk_overlap_chars=chunk_overlap_chars,
+                ocr_engine=ocr_engine,
+                source_type="folder",
+            )
+            if is_update:
+                report.updated.append(pdf_path.name)
+            else:
+                report.added.append(pdf_path.name)
+
+            if parsed.ocr_warning_pages:
+                pages_preview = ", ".join(str(p) for p in parsed.ocr_warning_pages[:8])
+                suffix = "..." if len(parsed.ocr_warning_pages) > 8 else ""
+                report.warnings.append(
+                    f"{pdf_path.name}: little/no text extracted on page(s) {pages_preview}{suffix}."
+                )
+            if len(parsed.chunks) == 0:
+                report.warnings.append(f"{pdf_path.name}: 0 chunks extracted.")
+
+        return report
+
+    def _fetch_all_chunks_for_search(self) -> list[dict[str, Any]]:
+        if self.is_supabase:
+            docs_resp = self._sb_request(
+                "GET",
+                "documents",
+                params={"select": "doc_id,doc_title,filename"},
+            )
+            doc_map = {
+                int(d["doc_id"]): (str(d["doc_title"]), str(d["filename"]))
+                for d in docs_resp.json()
+            }
+            if not doc_map:
+                return []
+
+            all_chunks: list[dict[str, Any]] = []
+            offset = 0
+            page_size = 1000
+            while True:
+                c_resp = self._sb_request(
+                    "GET",
+                    "chunks",
+                    params={
+                        "select": "chunk_id,doc_id,page_number,section_heading,content,embedding_b64",
+                        "order": "chunk_id.asc",
+                        "limit": str(page_size),
+                        "offset": str(offset),
+                    },
+                )
+                batch = c_resp.json()
+                if not batch:
+                    break
+                for r in batch:
+                    doc_id = int(r["doc_id"])
+                    if doc_id not in doc_map:
+                        continue
+                    doc_title, filename = doc_map[doc_id]
+                    emb_b64 = r.get("embedding_b64")
+                    all_chunks.append(
+                        {
+                            "chunk_id": int(r["chunk_id"]),
+                            "doc_title": doc_title,
+                            "filename": filename,
+                            "page_number": int(r["page_number"]),
+                            "section_heading": self.encryptor.decrypt(str(r["section_heading"])),
+                            "content": self.encryptor.decrypt(str(r["content"])),
+                            "embedding": base64.b64decode(emb_b64) if emb_b64 else None,
+                        }
+                    )
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+            return all_chunks
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.chunk_id, d.doc_title, d.filename, c.page_number,
+                       c.section_heading, c.content, c.embedding
+                FROM chunks c
+                JOIN documents d ON c.doc_id = d.doc_id
+                """
+            ).fetchall()
+
+        return [
+            {
+                "chunk_id": int(r["chunk_id"]),
+                "doc_title": str(r["doc_title"]),
+                "filename": str(r["filename"]),
+                "page_number": int(r["page_number"]),
+                "section_heading": self.encryptor.decrypt(str(r["section_heading"])),
+                "content": self.encryptor.decrypt(str(r["content"])),
+                "embedding": bytes(r["embedding"]) if r["embedding"] is not None else None,
+            }
+            for r in rows
+        ]
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 6,
+        min_score: float = 0.05,
+    ) -> list[RetrievedChunk]:
+        """Hybrid BM25 + Vector (or TF-IDF fallback) search using Reciprocal Rank Fusion."""
+        query = query.strip()
+        if not query:
+            return []
+
+        decrypted_rows = self._fetch_all_chunks_for_search()
+        if not decrypted_rows:
+            return []
+
+        n_chunks = len(decrypted_rows)
+        query_tokens = tokenize_banking_text(query)
+        if not query_tokens:
+            query_tokens = tokenize_banking_text(query, drop_stopwords=False)
+
+        corpus_tokens = [
+            tokenize_banking_text(
+                f"{r['doc_title']} {r['section_heading']} {r['section_heading']} {r['content']}"
+            )
+            for r in decrypted_rows
+        ]
+        bm25 = BM25Okapi(corpus_tokens)
+        bm25_raw = (
+            np.asarray(bm25.get_scores(query_tokens), dtype=np.float32)
+            if query_tokens
+            else np.zeros(n_chunks, dtype=np.float32)
+        )
+        max_bm25 = float(np.max(bm25_raw)) if n_chunks else 0.0
+        bm25_norm = bm25_raw / max_bm25 if max_bm25 > 0 else np.zeros(n_chunks, dtype=np.float32)
+
+        semantic_raw = np.zeros(n_chunks, dtype=np.float32)
+        used_semantic_vectors = False
+
+        if self.embedding_client.is_semantic_enabled:
+            has_all_vecs = all(r["embedding"] is not None for r in decrypted_rows)
+            if has_all_vecs:
+                q_vec = self.embedding_client.embed_query(query)
+                if q_vec is not None:
+                    mat = np.vstack([np.frombuffer(r["embedding"], dtype=np.float32) for r in decrypted_rows])
+                    if mat.shape[1] == q_vec.shape[0]:
+                        semantic_raw = mat @ q_vec
+                        used_semantic_vectors = True
+
+        if not used_semantic_vectors:
+            semantic_raw = self._local_tfidf_cosine(query_tokens, corpus_tokens)
+
+        bm25_ranks = np.argsort(-bm25_raw)
+        sem_ranks = np.argsort(-semantic_raw)
+
+        bm25_rank_pos = np.empty(n_chunks, dtype=np.int32)
+        sem_rank_pos = np.empty(n_chunks, dtype=np.int32)
+        bm25_rank_pos[bm25_ranks] = np.arange(n_chunks)
+        sem_rank_pos[sem_ranks] = np.arange(n_chunks)
+
+        rrf_k = 60.0
+        results: list[RetrievedChunk] = []
+
+        for i, r in enumerate(decrypted_rows):
+            b_norm = float(bm25_norm[i])
+            s_val = float(max(0.0, semantic_raw[i]))
+
+            if used_semantic_vectors:
+                if b_norm == 0.0 and s_val < 0.32:
+                    continue
+            else:
+                if b_norm == 0.0 and s_val < 0.04:
+                    continue
+
+            rrf = (1.0 / (rrf_k + bm25_rank_pos[i] + 1)) + (1.0 / (rrf_k + sem_rank_pos[i] + 1))
+            rrf_scaled = rrf / (2.0 / (rrf_k + 1.0))
+            combined = 0.45 * rrf_scaled + 0.35 * s_val + 0.20 * b_norm
+
+            if combined < min_score:
+                continue
+
+            results.append(
+                RetrievedChunk(
+                    chunk_id=r["chunk_id"],
+                    doc_title=r["doc_title"],
+                    filename=r["filename"],
+                    page_number=r["page_number"],
+                    section_heading=r["section_heading"],
+                    content=r["content"],
+                    score=round(combined, 4),
+                    bm25_score=round(float(bm25_raw[i]), 4),
+                    semantic_score=round(s_val, 4),
+                )
+            )
+
+        results.sort(key=lambda c: c.score, reverse=True)
+        return results[:top_k]
+
+    @staticmethod
+    def _local_tfidf_cosine(
+        query_tokens: list[str],
+        corpus_tokens: list[list[str]],
+    ) -> np.ndarray:
+        """Zero-dependency TF-IDF cosine similarity fallback for offline/Groq-only setups."""
+        n_docs = len(corpus_tokens)
+        scores = np.zeros(n_docs, dtype=np.float32)
+        if not query_tokens or n_docs == 0:
+            return scores
+
+        df: Counter[str] = Counter()
+        for doc_toks in corpus_tokens:
+            df.update(set(doc_toks))
+
+        q_tf = Counter(query_tokens)
+        q_weights: dict[str, float] = {}
+        for tok, cnt in q_tf.items():
+            if tok in df:
+                idf = math.log((1.0 + n_docs) / (1.0 + df[tok])) + 1.0
+                q_weights[tok] = (1.0 + math.log(cnt)) * idf
+
+        if not q_weights:
+            return scores
+
+        q_norm = math.sqrt(sum(w * w for w in q_weights.values()))
+        if q_norm == 0.0:
+            return scores
+
+        for idx, doc_toks in enumerate(corpus_tokens):
+            if not doc_toks:
+                continue
+            d_tf = Counter(doc_toks)
+            dot = 0.0
+            d_sq = 0.0
+            for tok, cnt in d_tf.items():
+                idf = math.log((1.0 + n_docs) / (1.0 + df[tok])) + 1.0
+                w = (1.0 + math.log(cnt)) * idf
+                d_sq += w * w
+                if tok in q_weights:
+                    dot += w * q_weights[tok]
+            if dot > 0.0 and d_sq > 0.0:
+                scores[idx] = float(dot / (math.sqrt(d_sq) * q_norm))
+
+        return scores

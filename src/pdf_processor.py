@@ -1,0 +1,380 @@
+"""PDF text extraction, scanned-image OCR, heading/article detection, and page-accurate chunking."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import pymupdf
+from PIL import Image
+
+
+@dataclass
+class PdfChunk:
+    doc_title: str
+    filename: str
+    page_number: int
+    section_heading: str
+    chunk_index: int
+    content: str
+
+
+@dataclass
+class ProcessedPdf:
+    filename: str
+    doc_title: str
+    file_hash: str
+    total_pages: int
+    chunks: list[PdfChunk] = field(default_factory=list)
+    ocr_pages: list[int] = field(default_factory=list)
+    ocr_warning_pages: list[int] = field(default_factory=list)
+
+
+_EXPLICIT_HEADING_RE = re.compile(
+    r"^(?:"
+    r"(?:Article|Section|Chapter|Part|Clause|Sub-section|Subsection|Regulation|Rule|Annex|Appendix)\s+"
+    r"[A-Za-z0-9IVXLCDM]+(?:[.\-/][A-Za-z0-9]+)*"
+    r"(?:\s*[:.\-–—]\s*.{0,100})?"
+    r")$",
+    re.IGNORECASE,
+)
+
+_NUMBERED_HEADING_RE = re.compile(
+    r"^(?:\d+(?:\.\d+){1,4})\.?\s+[A-Z][A-Za-z0-9 ,/&()'\"\-–—]{2,100}$"
+)
+
+_TOP_NUMBERED_HEADING_RE = re.compile(
+    r"^(?:\d+\.)\s+[A-Z][A-Za-z0-9 ,/&()'\"\-–—]{3,90}$"
+)
+
+_ALLCAPS_HEADING_RE = re.compile(
+    r"^[A-Z][A-Z0-9\s,&/\-–—:()]{4,85}$"
+)
+
+_GENERIC_TITLES = {
+    "untitled",
+    "document",
+    "microsoft word",
+    "powerpoint presentation",
+    "slide 1",
+    "pdf",
+}
+
+
+class PdfOcrEngine:
+    """Extracts text from scanned PDF pages via local Tesseract OCR or Gemini Vision fallback."""
+
+    def __init__(
+        self,
+        provider: str = "auto",
+        dpi: int = 220,
+        language: str = "eng",
+        gemini_api_key: str = "",
+        gemini_model: str = "gemini-3.8-flash",
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.provider = (provider or "auto").strip().lower()
+        self.dpi = dpi
+        self.language = language or "eng"
+        self.gemini_api_key = gemini_api_key.strip()
+        self.gemini_model = gemini_model or "gemini-3.8-flash"
+        self.logger = logger or logging.getLogger("bank_audit_bot")
+        self._tesseract_available = shutil.which("tesseract") is not None
+        self._gemini_client = None
+
+    def _get_gemini_client(self):
+        if self._gemini_client is None and self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here":
+            from google import genai
+            self._gemini_client = genai.Client(api_key=self.gemini_api_key)
+        return self._gemini_client
+
+    def ocr_page(self, page: pymupdf.Page) -> str:
+        """Render a PDF page to an image and run OCR."""
+        pix = page.get_pixmap(dpi=self.dpi, colorspace=pymupdf.csGRAY)
+        img_bytes = pix.tobytes("png")
+
+        use_tesseract = self.provider == "tesseract" or (
+            self.provider == "auto" and self._tesseract_available
+        )
+        if use_tesseract:
+            if not self._tesseract_available:
+                self.logger.warning("OCR_PROVIDER=tesseract requested, but 'tesseract' binary not found.")
+                return ""
+            try:
+                import pytesseract
+
+                with Image.open(io.BytesIO(img_bytes)) as img:
+                    text = pytesseract.image_to_string(img, lang=self.language, config="--psm 6")
+                    return (text or "").strip()
+            except Exception as exc:
+                self.logger.warning("Tesseract OCR failed on page %d: %s", page.number + 1, exc)
+                if self.provider == "tesseract":
+                    return ""
+
+        use_gemini = self.provider == "gemini" or self.provider == "auto"
+        if use_gemini:
+            client = self._get_gemini_client()
+            if client is not None:
+                try:
+                    from google.genai import types
+
+                    resp = client.models.generate_content(
+                        model=self.gemini_model,
+                        contents=[
+                            (
+                                "Transcribe ALL readable text from this scanned banking policy/directive page "
+                                "verbatim in reading order. Preserve section/article headings and numbers on their "
+                                "own lines. Do not summarize or add commentary."
+                            ),
+                            types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
+                        ],
+                        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=4096),
+                    )
+                    return (resp.text or "").strip()
+                except Exception as exc:
+                    self.logger.warning("Gemini Vision OCR failed on page %d: %s", page.number + 1, exc)
+
+        return ""
+
+
+def compute_file_hash(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for block in iter(lambda: f.read(65536), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _load_catalog(kb_dir: Path) -> dict[str, str]:
+    """Optional catalog.json mapping filename -> human-friendly Document Title."""
+    catalog_path = kb_dir / "catalog.json"
+    if not catalog_path.exists():
+        return {}
+    try:
+        data = json.loads(catalog_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items()}
+    except Exception:
+        pass
+    return {}
+
+
+def _clean_filename_title(filename: str) -> str:
+    stem = Path(filename).stem
+    cleaned = re.sub(r"[_\-]+", " ", stem).strip()
+    return cleaned or filename
+
+
+def _detect_doc_title(
+    doc: pymupdf.Document,
+    filename: str,
+    catalog: dict[str, str],
+    first_page_text: str = "",
+) -> str:
+    if filename in catalog and catalog[filename].strip():
+        return catalog[filename].strip()
+
+    meta_title = (doc.metadata or {}).get("title", "") or ""
+    meta_title = re.sub(r"\s+", " ", meta_title).strip()
+    if (
+        meta_title
+        and len(meta_title) >= 4
+        and not any(g in meta_title.lower() for g in _GENERIC_TITLES)
+        and not meta_title.lower().endswith(".docx")
+        and not meta_title.lower().endswith(".doc")
+    ):
+        return meta_title[:160]
+
+    page1_txt = first_page_text or (doc[0].get_text("text") if len(doc) > 0 else "") or ""
+    if page1_txt.strip():
+        lines = [re.sub(r"\s+", " ", ln).strip() for ln in page1_txt.splitlines()]
+        lines = [ln for ln in lines if ln and len(ln) >= 4]
+        if lines:
+            candidate = lines[0]
+            if len(candidate) <= 120 and not candidate.lower().startswith("page "):
+                if len(lines) > 1 and len(candidate) < 55 and len(lines[1]) < 80:
+                    if not re.match(r"^(?:effective|version|date|page|confidential)\b", lines[1], re.I):
+                        combined = f"{candidate} - {lines[1]}"
+                        if len(combined) <= 140:
+                            return combined
+                return candidate[:140]
+
+    return _clean_filename_title(filename)
+
+
+def is_heading_line(line: str) -> bool:
+    """Heuristically detect policy/directive section, article, or clause headings."""
+    s = line.strip()
+    if not s or len(s) < 4 or len(s) > 120:
+        return False
+    if s.endswith(".") and not _EXPLICIT_HEADING_RE.match(s):
+        return False
+    if _EXPLICIT_HEADING_RE.match(s):
+        return True
+    if _NUMBERED_HEADING_RE.match(s) or _TOP_NUMBERED_HEADING_RE.match(s):
+        return True
+    if _ALLCAPS_HEADING_RE.match(s) and any(c.isalpha() for c in s) and len(s.split()) <= 12:
+        return True
+    return False
+
+
+def _clean_page_lines(raw_text: str) -> list[str]:
+    lines: list[str] = []
+    for raw_line in raw_text.splitlines():
+        cleaned = re.sub(r"[ \t]+", " ", raw_line).strip()
+        if not cleaned:
+            lines.append("")
+            continue
+        if re.match(r"^(?:page\s+\d+(?:\s+of\s+\d+)?|-\s*\d+\s*-|\d+\s*/\s*\d+)$", cleaned, re.I):
+            continue
+        lines.append(cleaned)
+    return lines
+
+
+def _split_text_with_overlap(text: str, max_chars: int, overlap_chars: int) -> list[str]:
+    """Split text into chunks up to max_chars trying to break at sentence/line boundaries."""
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    start = 0
+    n = len(text)
+
+    while start < n:
+        end = min(start + max_chars, n)
+        if end < n:
+            window = text[start:end]
+            split_pos = window.rfind("\n")
+            if split_pos < int(max_chars * 0.45):
+                split_pos = window.rfind(". ")
+                if split_pos != -1:
+                    split_pos += 1
+            if split_pos < int(max_chars * 0.45):
+                split_pos = window.rfind(" ")
+            if split_pos > 0:
+                end = start + split_pos
+
+        piece = text[start:end].strip()
+        if piece:
+            chunks.append(piece)
+
+        if end >= n:
+            break
+        next_start = max(end - overlap_chars, start + 1)
+        if next_start > start and next_start < n and text[next_start - 1] not in (" ", "\n"):
+            space_idx = text.find(" ", next_start)
+            if space_idx != -1 and space_idx < end:
+                next_start = space_idx + 1
+        start = next_start
+
+    return chunks
+
+
+def process_pdf(
+    pdf_path: Path,
+    chunk_size_chars: int = 1000,
+    chunk_overlap_chars: int = 150,
+    catalog: dict[str, str] | None = None,
+    ocr_engine: PdfOcrEngine | None = None,
+    ocr_callback: Callable[[pymupdf.Page], str] | None = None,
+    display_filename: str | None = None,
+) -> ProcessedPdf:
+    """Extract text (with automatic OCR for scanned pages) preserving exact page numbers & headings."""
+    filename = display_filename or pdf_path.name
+    file_hash = compute_file_hash(pdf_path)
+    cat = catalog if catalog is not None else _load_catalog(pdf_path.parent)
+    ocr_fn = ocr_callback or (ocr_engine.ocr_page if ocr_engine else None)
+
+    doc = pymupdf.open(pdf_path)
+    try:
+        total_pages = len(doc)
+        page_texts: list[str] = []
+        ocr_pages: list[int] = []
+        ocr_warning_pages: list[int] = []
+
+        for page_idx in range(total_pages):
+            page_num = page_idx + 1
+            page = doc[page_idx]
+            raw_text = (page.get_text("text") or "").strip()
+
+            if len(raw_text) < 25 and ocr_fn is not None:
+                ocr_text = (ocr_fn(page) or "").strip()
+                if len(ocr_text) >= 20:
+                    raw_text = ocr_text
+                    ocr_pages.append(page_num)
+
+            if len(raw_text) < 20:
+                ocr_warning_pages.append(page_num)
+
+            page_texts.append(raw_text)
+
+        first_page_text = page_texts[0] if page_texts else ""
+        doc_title = _detect_doc_title(doc, filename, cat, first_page_text=first_page_text)
+
+        chunks: list[PdfChunk] = []
+        active_heading = "General / Document Overview"
+        global_chunk_idx = 0
+
+        for page_idx, raw_text in enumerate(page_texts):
+            page_num = page_idx + 1
+            if not raw_text:
+                continue
+
+            lines = _clean_page_lines(raw_text)
+            segments: list[tuple[str, list[str]]] = []
+            current_lines: list[str] = []
+            current_heading = active_heading
+
+            for line in lines:
+                if is_heading_line(line):
+                    if any(ln.strip() for ln in current_lines):
+                        segments.append((current_heading, current_lines))
+                        current_lines = []
+                    current_heading = line.strip()
+                    active_heading = current_heading
+                    current_lines.append(line.strip())
+                else:
+                    current_lines.append(line)
+
+            if any(ln.strip() for ln in current_lines):
+                segments.append((current_heading, current_lines))
+
+            for seg_heading, seg_lines in segments:
+                seg_text = "\n".join(seg_lines)
+                seg_text = re.sub(r"\n{3,}", "\n\n", seg_text).strip()
+                if not seg_text:
+                    continue
+                for piece in _split_text_with_overlap(seg_text, chunk_size_chars, chunk_overlap_chars):
+                    chunks.append(
+                        PdfChunk(
+                            doc_title=doc_title,
+                            filename=filename,
+                            page_number=page_num,
+                            section_heading=seg_heading,
+                            chunk_index=global_chunk_idx,
+                            content=piece,
+                        )
+                    )
+                    global_chunk_idx += 1
+
+        return ProcessedPdf(
+            filename=filename,
+            doc_title=doc_title,
+            file_hash=file_hash,
+            total_pages=total_pages,
+            chunks=chunks,
+            ocr_pages=ocr_pages,
+            ocr_warning_pages=ocr_warning_pages,
+        )
+    finally:
+        doc.close()

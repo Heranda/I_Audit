@@ -1,0 +1,593 @@
+"""Telegram Bot handlers for the Bank Internal Audit Assistant."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import io
+import logging
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram.constants import ChatAction, ParseMode
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from .audit_engine import AuditEngine, AuditReport
+from .config import Settings
+from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
+from .pdf_processor import PdfOcrEngine
+from .security import AccessController, sanitize_pdf_filename, secure_delete_file
+from .vector_store import KnowledgeBaseStore
+
+ACCESS_DENIED_MSG = (
+    "⛔ <b>Access Denied.</b>\n"
+    "Your Telegram User ID is not authorized to access this Internal Audit Assistant.\n"
+    "Please contact the Bank Internal Audit Administrator."
+)
+
+MAX_TELEGRAM_CHARS = 4000
+
+
+def split_telegram_message(text: str, limit: int = MAX_TELEGRAM_CHARS) -> list[str]:
+    """Split long messages cleanly on double-newlines or newlines within Telegram limits."""
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    remaining = text
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n\n", 0, limit)
+        if cut < limit // 3:
+            cut = remaining.rfind("\n", 0, limit)
+        if cut < limit // 3:
+            cut = remaining.rfind(" ", 0, limit)
+        if cut <= 0:
+            cut = limit
+        parts.append(remaining[:cut].strip())
+        remaining = remaining[cut:].strip()
+    if remaining:
+        parts.append(remaining)
+    return parts
+
+
+def _start_health_server(port: int, logger: logging.Logger) -> None:
+    if port <= 0:
+        return
+
+    class _HealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"OK")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health check server listening on 0.0.0.0:%d", port)
+
+
+def _export_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("📄 Export Working Paper (.docx)", callback_data="export_docx"),
+                InlineKeyboardButton("📊 Export Issue Tracker (.xlsx)", callback_data="export_xlsx"),
+            ]
+        ]
+    )
+
+
+class AuditTelegramBot:
+    """Encapsulates Telegram bot commands, confidential PDF ingestion, RBAC, and exports."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        access: AccessController,
+        store: KnowledgeBaseStore,
+        engine: AuditEngine,
+        logger: logging.Logger,
+        ocr_engine: PdfOcrEngine | None = None,
+    ) -> None:
+        self.settings = settings
+        self.access = access
+        self.store = store
+        self.engine = engine
+        self.logger = logger
+        self.ocr_engine = ocr_engine
+        self._last_reports: dict[int, AuditReport] = {}
+
+    async def _reply_chunks(
+        self,
+        update: Update,
+        html_text: str,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
+        if not update.effective_message:
+            return
+        chunks = split_telegram_message(html_text)
+        for idx, chunk in enumerate(chunks):
+            is_last = idx == len(chunks) - 1
+            await update.effective_message.reply_text(
+                chunk,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=reply_markup if is_last else None,
+            )
+
+    async def _require_auth(
+        self,
+        update: Update,
+        action: str,
+        admin: bool = False,
+        uploader: bool = False,
+    ) -> bool:
+        user = update.effective_user
+        user_id = user.id if user else None
+        username = user.username if user else None
+        if self.access.check_and_log(
+            user_id,
+            username,
+            action,
+            require_admin=admin,
+            require_uploader=uploader,
+        ):
+            return True
+
+        if update.effective_message:
+            if admin and self.access.is_authorized(user_id):
+                await update.effective_message.reply_text(
+                    "🔒 <b>Admin Privilege Required.</b>\n"
+                    "Only designated Audit Administrators can delete documents or run /reload.",
+                    parse_mode=ParseMode.HTML,
+                )
+            elif uploader and self.access.is_authorized(user_id):
+                await update.effective_message.reply_text(
+                    "🔒 <b>Upload Permission Required.</b>\n"
+                    "Your ID is authorized for audit queries, but PDF uploads require Admin or Uploader permission.",
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                await update.effective_message.reply_text(ACCESS_DENIED_MSG, parse_mode=ParseMode.HTML)
+        return False
+
+    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/start"):
+            return
+
+        user = update.effective_user
+        uid = user.id if user else None
+        is_admin = self.access.is_admin(uid)
+        can_up = self.access.can_upload(uid)
+        docs = await asyncio.to_thread(self.store.list_documents)
+
+        upload_line = (
+            "\n• Send any <code>.pdf</code> (including scanned image PDFs) to confidentially index it"
+            if can_up
+            else ""
+        )
+        admin_lines = (
+            "\n• /reload — Sync PDFs in server folder\n"
+            "• /delete_doc &lt;filename.pdf&gt; — Remove an indexed document"
+            if is_admin
+            else ""
+        )
+
+        msg = (
+            "🏦 <b>Bank Internal Audit Assistant</b>\n\n"
+            f"Knowledge Base loaded: <b>{len(docs)}</b> confidential document(s).\n\n"
+            "<b>How to use:</b>\n"
+            "Send an audit observation or branch/department case in English, and I will analyze it strictly "
+            "against your uploaded policies, SOPs, and directives using the 5-part format:\n"
+            "1. Condition\n2. Criteria\n3. Root Cause\n4. Risk / Severity Level\n5. Recommendation\n\n"
+            "After each analysis, tap the buttons below the report to export a formatted "
+            "<b>Word Working Paper (.docx)</b> or <b>Excel Issue Tracker (.xlsx)</b>.\n\n"
+            "<b>Commands:</b>\n"
+            "• /list_docs — View indexed policy titles &amp; page counts (files stay confidential)\n"
+            "• /search &lt;keywords&gt; — Look up policy citations &amp; pages\n"
+            "• /export_docx — Export your latest finding as a Word Working Paper\n"
+            "• /export_xlsx — Export your latest finding as an Excel Issue Tracker\n"
+            "• /help — Usage guide &amp; confidentiality details"
+            f"{upload_line}"
+            f"{admin_lines}"
+        )
+        await self._reply_chunks(update, msg)
+
+    async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/help"):
+            return
+
+        msg = (
+            "📘 <b>Internal Audit Assistant — Guide</b>\n\n"
+            "<b>1. Submitting a Finding</b>\n"
+            "Describe your observation in English (roles, amounts, control behavior). "
+            "Avoid pasting customer PII (names, full account numbers, national IDs).\n\n"
+            "<b>2. Scanned Image PDFs &amp; Confidentiality</b>\n"
+            "• Scanned PDFs are automatically OCR'd in English during upload.\n"
+            "• Uploaded raw PDF files are purged from the server immediately after indexing—nobody can download or view the original PDF files through the bot.\n\n"
+            "<b>3. Working Paper Export</b>\n"
+            "Tap the inline buttons under any finding or send /export_docx or /export_xlsx.\n\n"
+            "<b>4. Commands</b>\n"
+            "• /list_docs — Show indexed document titles (no file downloads)\n"
+            "• /search &lt;keywords&gt; — Quick citation lookup\n"
+            "• /export_docx | /export_xlsx — Export latest audit finding\n"
+            "• /reload | /delete_doc &lt;filename&gt; — (Admin only)"
+        )
+        await self._reply_chunks(update, msg)
+
+    async def cmd_list_docs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/list_docs"):
+            return
+
+        docs = await asyncio.to_thread(self.store.list_documents)
+        if not docs:
+            await self._reply_chunks(
+                update,
+                "📂 <b>Knowledge Base is currently empty.</b>\n"
+                "Authorized personnel or Admins can upload a policy/directive PDF directly in this chat.",
+            )
+            return
+
+        lines = [f"📚 <b>Indexed Audit Knowledge Base ({len(docs)} documents):</b>\n"]
+        for i, d in enumerate(docs, start=1):
+            warn = ""
+            if d.ocr_warning_pages:
+                warn = f"\n   ⚠️ Low text on page(s): {', '.join(map(str, d.ocr_warning_pages[:5]))}"
+            lines.append(
+                f"<b>{i}. {html.escape(d.doc_title)}</b>\n"
+                f"   Ref: <code>{html.escape(d.filename)}</code> | Pages: {d.total_pages} | "
+                f"Chunks: {d.chunk_count} | Indexed: {html.escape(d.indexed_at)}"
+                f"{warn}"
+            )
+        lines.append("\n<i>🔒 Original PDF files are confidential and cannot be viewed or downloaded.</i>")
+        await self._reply_chunks(update, "\n\n".join(lines))
+
+    async def cmd_search(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/search"):
+            return
+        if not update.effective_message:
+            return
+
+        query = " ".join(context.args).strip()
+        if not query:
+            await update.effective_message.reply_text(
+                "Usage: <code>/search teller cash limit</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        await update.effective_chat.send_action(ChatAction.TYPING)
+        hits = await asyncio.to_thread(
+            self.store.search,
+            query,
+            min(4, self.settings.top_k_chunks),
+            self.settings.min_relevance_score,
+        )
+        if not hits:
+            await update.effective_message.reply_text(
+                "🔍 Policy reference not found in uploaded documents for that query."
+            )
+            return
+
+        blocks = [f"🔍 <b>Matching Policy Citations for:</b> <i>{html.escape(query)}</i>\n"]
+        for i, h in enumerate(hits, start=1):
+            excerpt = h.content[:350] + ("..." if len(h.content) > 350 else "")
+            blocks.append(
+                f"<b>[{i}] {html.escape(h.doc_title)}</b>\n"
+                f"Section: <i>{html.escape(h.section_heading)}</i> | Page: <b>{h.page_number}</b>\n"
+                f"<pre>{html.escape(excerpt)}</pre>"
+            )
+        await self._reply_chunks(update, "\n\n".join(blocks))
+
+    async def cmd_reload(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/reload", admin=True):
+            return
+        if not update.effective_message:
+            return
+
+        status_msg = await update.effective_message.reply_text("⏳ Syncing PDFs in knowledge_base/ ...")
+        report = await asyncio.to_thread(
+            self.store.sync_directory,
+            self.settings.knowledge_base_dir,
+            self.settings.chunk_size_chars,
+            self.settings.chunk_overlap_chars,
+            False,
+            self.ocr_engine,
+        )
+        summary = (
+            "🔄 <b>Knowledge Base Sync Complete</b>\n"
+            f"• Added: {len(report.added)}\n"
+            f"• Updated: {len(report.updated)}\n"
+            f"• Unchanged (skipped): {len(report.skipped)}\n"
+            f"• Removed: {len(report.removed)}"
+        )
+        if report.warnings:
+            warn_text = "\n".join(f"⚠️ {html.escape(w)}" for w in report.warnings[:5])
+            summary += f"\n\n<b>Warnings:</b>\n{warn_text}"
+        await status_msg.edit_text(summary, parse_mode=ParseMode.HTML)
+
+    async def cmd_delete_doc(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/delete_doc", admin=True):
+            return
+        if not update.effective_message:
+            return
+
+        if not context.args:
+            await update.effective_message.reply_text(
+                "Usage: <code>/delete_doc filename.pdf</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        safe_name = sanitize_pdf_filename(" ".join(context.args))
+        deleted_db = await asyncio.to_thread(self.store.delete_document, safe_name)
+        disk_path = (self.settings.knowledge_base_dir / safe_name).resolve()
+        deleted_file = False
+        if disk_path.parent == self.settings.knowledge_base_dir.resolve() and disk_path.exists():
+            secure_delete_file(disk_path)
+            deleted_file = True
+
+        if deleted_db or deleted_file:
+            await update.effective_message.reply_text(
+                f"🗑️ Permanently removed <code>{html.escape(safe_name)}</code> from the knowledge base.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await update.effective_message.reply_text(
+                f"Document <code>{html.escape(safe_name)}</code> was not found.",
+                parse_mode=ParseMode.HTML,
+            )
+
+    async def handle_pdf_upload(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "upload_pdf", uploader=True):
+            return
+        if not update.effective_message or not update.effective_message.document:
+            return
+
+        doc = update.effective_message.document
+        fname = doc.file_name or "document.pdf"
+        if not fname.lower().endswith(".pdf") and doc.mime_type != "application/pdf":
+            await update.effective_message.reply_text("Please upload valid `.pdf` files only.")
+            return
+
+        if doc.file_size and doc.file_size > 20 * 1024 * 1024:
+            await update.effective_message.reply_text("File exceeds Telegram's 20 MB bot download limit.")
+            return
+
+        safe_name = sanitize_pdf_filename(fname)
+        status_msg = await update.effective_message.reply_text(
+            f"🔒 Securely processing &amp; running OCR (if scanned) on <code>{html.escape(safe_name)}</code>...",
+            parse_mode=ParseMode.HTML,
+        )
+
+        temp_pdf_path: Path | None = None
+        keep_path: Path | None = None
+        try:
+            tg_file = await context.bot.get_file(doc.file_id)
+
+            if self.settings.delete_raw_pdf_after_ingest:
+                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                    temp_pdf_path = Path(tf.name)
+                await tg_file.download_to_drive(custom_path=str(temp_pdf_path))
+                ingest_path = temp_pdf_path
+            else:
+                keep_path = self.settings.knowledge_base_dir / safe_name
+                await tg_file.download_to_drive(custom_path=str(keep_path))
+                ingest_path = keep_path
+
+            parsed = await asyncio.to_thread(
+                self.store.ingest_pdf_file,
+                ingest_path,
+                self.settings.chunk_size_chars,
+                self.settings.chunk_overlap_chars,
+                self.ocr_engine,
+                "telegram",
+                safe_name,
+            )
+
+            # Confidentiality: purge raw PDF immediately after indexing
+            if temp_pdf_path is not None:
+                secure_delete_file(temp_pdf_path)
+
+            # Best-effort deletion of the uploaded PDF message in Telegram chat
+            msg_deleted = False
+            if self.settings.delete_uploaded_pdf_message:
+                try:
+                    await update.effective_message.delete()
+                    msg_deleted = True
+                except Exception:
+                    msg_deleted = False
+
+            ocr_note = (
+                f"\n• <b>Scanned Pages OCR'd:</b> {len(parsed.ocr_pages)} page(s)"
+                if parsed.ocr_pages
+                else ""
+            )
+            conf_note = (
+                "\n🔒 <i>Confidentiality: Raw PDF purged from server disk"
+                + (" and chat attachment removed.</i>" if msg_deleted else ". Delete your chat attachment above for extra privacy.</i>")
+            )
+            reply = (
+                f"✅ <b>Confidential Document Indexed</b>\n"
+                f"• <b>Title:</b> {html.escape(parsed.doc_title)}\n"
+                f"• <b>Ref Name:</b> <code>{html.escape(parsed.filename)}</code>\n"
+                f"• <b>Pages:</b> {parsed.total_pages} | <b>Chunks:</b> {len(parsed.chunks)}"
+                f"{ocr_note}"
+                f"{conf_note}"
+            )
+            if parsed.ocr_warning_pages:
+                reply += (
+                    f"\n⚠️ <b>Warning:</b> Page(s) {', '.join(map(str, parsed.ocr_warning_pages[:6]))} "
+                    "still had unreadable/blank text after OCR."
+                )
+            await status_msg.edit_text(reply, parse_mode=ParseMode.HTML)
+        except Exception as exc:
+            self.logger.exception("Failed to ingest uploaded PDF %s", safe_name)
+            await status_msg.edit_text(
+                f"❌ Failed to process <code>{html.escape(safe_name)}</code>: {html.escape(str(exc))}",
+                parse_mode=ParseMode.HTML,
+            )
+        finally:
+            if temp_pdf_path is not None and temp_pdf_path.exists():
+                secure_delete_file(temp_pdf_path)
+
+    async def handle_finding_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "analyze_finding"):
+            return
+        if not update.effective_message or not update.effective_message.text:
+            return
+
+        finding_text = update.effective_message.text.strip()
+        if len(finding_text) < 10:
+            await update.effective_message.reply_text(
+                "Please provide a more detailed audit finding or observation (at least a full sentence)."
+            )
+            return
+
+        await update.effective_chat.send_action(ChatAction.TYPING)
+
+        try:
+            report = await asyncio.to_thread(self.engine.analyze_finding, finding_text)
+            user_id = update.effective_user.id if update.effective_user else 0
+            self._last_reports[user_id] = report
+            await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
+        except Exception as exc:
+            self.logger.exception("Error analyzing audit finding")
+            await update.effective_message.reply_text(
+                f"⚠️ Unable to complete analysis right now: <code>{html.escape(str(exc)[:300])}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+
+    async def _send_export(self, update: Update, fmt: str) -> None:
+        user = update.effective_user
+        user_id = user.id if user else 0
+        auditor_label = f"@{user.username}" if (user and user.username) else f"Auditor {user_id}"
+        report = self._last_reports.get(user_id)
+
+        msg = update.effective_message
+        if not msg:
+            return
+
+        if report is None:
+            await msg.reply_text(
+                "No recent audit finding found to export. Send an audit observation first, then export it."
+            )
+            return
+
+        if fmt == "docx":
+            data_bytes, filename = await asyncio.to_thread(
+                export_working_paper_docx, report, auditor_label
+            )
+            caption = "📄 Internal Audit Working Paper (.docx)"
+        else:
+            data_bytes, filename = await asyncio.to_thread(
+                export_issue_tracker_xlsx, report, auditor_label
+            )
+            caption = "📊 Internal Audit Issue Tracker (.xlsx)"
+
+        bio = io.BytesIO(data_bytes)
+        bio.name = filename
+        await msg.reply_document(document=InputFile(bio, filename=filename), caption=caption)
+
+    async def cmd_export_docx(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/export_docx"):
+            return
+        await self._send_export(update, "docx")
+
+    async def cmd_export_xlsx(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/export_xlsx"):
+            return
+        await self._send_export(update, "xlsx")
+
+    async def handle_export_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query:
+            return
+        await query.answer()
+
+        if not await self._require_auth(update, f"callback:{query.data}"):
+            return
+
+        if query.data == "export_docx":
+            await self._send_export(update, "docx")
+        elif query.data == "export_xlsx":
+            await self._send_export(update, "xlsx")
+
+
+def run_telegram_bot(
+    settings: Settings,
+    store: KnowledgeBaseStore,
+    engine: AuditEngine,
+    logger: logging.Logger,
+    ocr_engine: PdfOcrEngine | None = None,
+) -> None:
+    """Build and run the Telegram bot via Render Webhook or local Long Polling."""
+    errors = settings.validate_for_bot()
+    if errors:
+        raise RuntimeError("Configuration errors:\n- " + "\n- ".join(errors))
+
+    if not settings.allowed_user_ids:
+        logger.warning(
+            "ALLOWED_USER_IDS is empty! All incoming Telegram users will be denied (fail-closed)."
+        )
+
+    access = AccessController(
+        allowed_user_ids=settings.allowed_user_ids,
+        admin_user_ids=settings.admin_user_ids,
+        uploader_user_ids=settings.uploader_user_ids,
+        allow_authorized_uploads=settings.allow_authorized_uploads,
+        logger=logger,
+    )
+    bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
+
+    app = Application.builder().token(settings.telegram_bot_token).build()
+    app.add_handler(CommandHandler("start", bot_handler.cmd_start))
+    app.add_handler(CommandHandler("help", bot_handler.cmd_help))
+    app.add_handler(CommandHandler("list_docs", bot_handler.cmd_list_docs))
+    app.add_handler(CommandHandler("search", bot_handler.cmd_search))
+    app.add_handler(CommandHandler("reload", bot_handler.cmd_reload))
+    app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
+    app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
+    app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx)$"))
+    app.add_handler(MessageHandler(filters.Document.PDF, bot_handler.handle_pdf_upload))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot_handler.handle_finding_message))
+
+    logger.info(
+        "Starting Bank Internal Audit Bot | provider=%s | db=%s | allowed=%d | admins=%d",
+        settings.llm_provider,
+        store.backend_name,
+        len(settings.allowed_user_ids),
+        len(settings.admin_user_ids),
+    )
+
+    if settings.webhook_url:
+        secret_tok = hashlib.sha256(settings.telegram_bot_token.encode("utf-8")).hexdigest()[:32]
+        full_webhook_url = f"{settings.webhook_url}/webhook"
+        logger.info("Running in WEBHOOK mode on 0.0.0.0:%d -> %s", settings.port, full_webhook_url)
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=settings.port,
+            url_path="webhook",
+            webhook_url=full_webhook_url,
+            secret_token=secret_tok,
+            allowed_updates=Update.ALL_TYPES,
+        )
+    else:
+        _start_health_server(settings.health_port, logger)
+        logger.info("Running in POLLING mode")
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
