@@ -548,4 +548,153 @@ def test_cover_page_ocr_noise_title_detection() -> None:
     assert "Second Edition" in t2
 
 
+def test_smart_clarification_clickable_buttons_and_bulleted_formatting(tmp_path: Path) -> None:
+    from src.audit_engine import ClarificationRequest
+    from src.bot import AuditTelegramBot
+    from src.llm_client import LLMProvider
+    from src.security import AccessController
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+
+    store = KnowledgeBaseStore(db_path=tmp_path / "clarify.db", embedding_client=EmbeddingClient())
+    store.sync_directory(kb_dir)
+
+    class ClarifyingMockLLM(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            if "Should we ask the auditor" in user_prompt:
+                return json.dumps(
+                    {
+                        "needs_clarification": True,
+                        "question": "Which type of transfer occurred without securing customer/authorized signature?",
+                        "choices": [
+                            "Account-to-Account Transfer",
+                            "RTGS Transfer",
+                            "Account-to-GL Transfer",
+                            "Cheque / Cash Transfer",
+                        ],
+                    }
+                )
+            return json.dumps(
+                {
+                    "condition": "An RTGS transfer was processed without securing customer signature.",
+                    "criteria": [
+                        "Branch Operations Procedure (Second Edition) — Section 4.1, Page 1: Dual verification & customer signature required prior to posting.",
+                        "Branch Operations Procedure (Second Edition) — Section 4.2, Page 1: Teller / Maker limits must be verified.",
+                    ],
+                    "root_cause": [
+                        "Maker processed transfer without signature check.",
+                        "Supervisor bypassed secondary authorization.",
+                    ],
+                    "risk_type": "Operational Risk & Fraud / Internal Control Risk",
+                    "risk_severity": "High — Unauthorized outgoing transfer exposure.",
+                    "control_gap": "Operating Effectiveness Failure — Existing signature verification control was bypassed.",
+                    "potential_impact": [
+                        "Direct financial loss from unauthorized fund transfer.",
+                        "Customer dispute and regulatory sanction risk.",
+                    ],
+                    "recommendation": [
+                        {
+                            "Action": "Enforce mandatory signature verification & checker sign-off before RTGS release.",
+                            "Owner": "Branch Manager",
+                            "Timeline": "Immediate (0-7 days)",
+                        },
+                        {
+                            "Action": "Obtain retroactive customer confirmation for affected transfers.",
+                            "Owner": "Operations Manager",
+                            "Timeline": "Short-term (15 days)",
+                        },
+                    ],
+                    "verification_evidence": [
+                        "Signed customer transfer voucher",
+                        "Core banking checker approval log",
+                    ],
+                }
+            )
+
+    engine = AuditEngine(store=store, llm=ClarifyingMockLLM(), top_k=4, min_relevance_score=0.01)
+    logger = setup_logging(tmp_path / "clarify.log")
+    settings = Settings(
+        telegram_bot_token="test-token",
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "clarify.db",
+        log_file=tmp_path / "clarify.log",
+    )
+    access = AccessController(allowed_user_ids={1001}, admin_user_ids={9001}, logger=logger)
+    bot = AuditTelegramBot(settings, access, store, engine, logger)
+
+    class _FakeUser:
+        def __init__(self, uid: int) -> None:
+            self.id = uid
+            self.username = "auditor"
+
+    class _FakeChat:
+        async def send_action(self, action: str) -> None:
+            return None
+
+    class _FakeMessage:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.replies: list[tuple[str, object]] = []
+            self.edits: list[str] = []
+
+        async def reply_text(self, text: str, **kwargs) -> None:
+            self.replies.append((text, kwargs.get("reply_markup")))
+
+        async def edit_text(self, text: str, **kwargs) -> None:
+            self.edits.append(text)
+
+    class _FakeUpdate:
+        def __init__(self, uid: int, text: str) -> None:
+            self.effective_user = _FakeUser(uid)
+            self.effective_chat = _FakeChat()
+            self.effective_message = _FakeMessage(text)
+            self.callback_query = None
+
+    async def _run() -> None:
+        # 1. Ambiguous finding triggers clickable clarification buttons
+        upd = _FakeUpdate(1001, "transfer without securing signature")
+        await bot.handle_finding_message(upd, SimpleNamespace(args=[]))
+        assert len(upd.effective_message.replies) == 1
+        prompt_txt, markup = upd.effective_message.replies[0]
+        assert "Quick Audit Clarification Needed" in prompt_txt
+        assert markup is not None
+        flat_callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        assert "clarify:0" in flat_callbacks
+        assert "clarify:1" in flat_callbacks
+        assert "clarify:all" in flat_callbacks
+
+        # 2. Clicking "clarify:1" (RTGS Transfer) produces numbered/bulleted 9-section report
+        cb_msg = _FakeMessage("")
+
+        class _FakeCBQuery:
+            data = "clarify:1"
+            message = cb_msg
+
+            async def answer(self) -> None:
+                return None
+
+        cb_upd = SimpleNamespace(
+            effective_user=_FakeUser(1001),
+            effective_chat=_FakeChat(),
+            effective_message=cb_msg,
+            callback_query=_FakeCBQuery(),
+        )
+        await bot.handle_clarify_callback(cb_upd, SimpleNamespace())
+        assert cb_msg.edits and "RTGS Transfer" in cb_msg.edits[0]
+        assert len(cb_msg.replies) == 1
+        report_html, export_markup = cb_msg.replies[0]
+        assert "1. Branch Operations Procedure" in report_html
+        assert "• Maker processed transfer" in report_html
+        assert "1. Action:" in report_html and "◦ Owner:" in report_html
+        assert "☐ Signed customer transfer voucher" in report_html
+        assert export_markup is not None
+
+    asyncio.run(_run())
+
+
+
 

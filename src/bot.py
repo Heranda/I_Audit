@@ -35,7 +35,7 @@ from telegram.ext import (
 )
 from telegram.ext._utils.webhookhandler import TelegramHandler
 
-from .audit_engine import AuditEngine, AuditReport
+from .audit_engine import AuditEngine, AuditReport, ClarificationRequest
 from .config import Settings
 from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
 from .pdf_processor import PdfOcrEngine
@@ -104,6 +104,19 @@ def _export_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def _clarify_keyboard(choices: list[str]) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for idx, label in enumerate(choices):
+        rows.append([InlineKeyboardButton(f"▸ {label}", callback_data=f"clarify:{idx}")])
+    rows.append(
+        [
+            InlineKeyboardButton("🔍 Analyze All / General", callback_data="clarify:all"),
+            InlineKeyboardButton("✖️ Cancel", callback_data="clarify:cancel"),
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
 class AuditTelegramBot:
     """Encapsulates Telegram bot commands, confidential PDF ingestion, RBAC, and exports."""
 
@@ -123,6 +136,7 @@ class AuditTelegramBot:
         self.logger = logger
         self.ocr_engine = ocr_engine
         self._last_reports: dict[int, AuditReport] = {}
+        self._pending_clarifications: dict[int, dict[str, object]] = {}
         self._active_uploads: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
 
@@ -598,19 +612,47 @@ class AuditTelegramBot:
             return
 
         finding_text = update.effective_message.text.strip()
-        if len(finding_text) < 10:
+        if len(finding_text) < 4 or finding_text.lower() in {"hi", "hello", "hey", "ok", "thanks", "thank you"}:
             await update.effective_message.reply_text(
-                "Please provide a more detailed audit finding or observation (at least a full sentence)."
+                "Please share an audit finding or observation (for example: "
+                "<i>\"transfer without securing signature\"</i> or a detailed case) and I will analyze it against your uploaded procedures.",
+                parse_mode=ParseMode.HTML,
             )
             return
 
         await self._safe_typing(update)
+        user_id = update.effective_user.id if update.effective_user else 0
 
         try:
-            report = await asyncio.to_thread(self.engine.analyze_finding, finding_text)
-            user_id = update.effective_user.id if update.effective_user else 0
-            self._last_reports[user_id] = report
-            await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
+            pending = self._pending_clarifications.pop(user_id, None)
+            if pending is not None:
+                combined = f"{pending['original_finding']} — Clarification: {finding_text}"
+                result: ClarificationRequest | AuditReport = await asyncio.to_thread(
+                    self.engine.analyze_finding, combined
+                )
+            else:
+                result = await asyncio.to_thread(self.engine.analyze_or_clarify, finding_text, True)
+
+            if isinstance(result, ClarificationRequest):
+                self._pending_clarifications[user_id] = {
+                    "original_finding": result.original_finding,
+                    "question": result.question,
+                    "choices": result.choices,
+                }
+                msg = (
+                    "🤔 <b>Quick Audit Clarification Needed</b>\n\n"
+                    f"{html.escape(result.question)}\n\n"
+                    "<i>Tap the matching option below, or reply with more details:</i>"
+                )
+                await update.effective_message.reply_text(
+                    msg,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_clarify_keyboard(result.choices),
+                )
+                return
+
+            self._last_reports[user_id] = result
+            await self._reply_chunks(update, result.to_telegram_html(), reply_markup=_export_keyboard())
         except Exception as exc:
             self.logger.exception("Error analyzing audit finding")
             try:
@@ -620,6 +662,68 @@ class AuditTelegramBot:
                 )
             except Exception:
                 self.logger.exception("Failed sending error reply to Telegram")
+
+    async def handle_clarify_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query:
+            return
+        await query.answer()
+
+        if not await self._require_auth(update, f"callback:{query.data}"):
+            return
+
+        user_id = update.effective_user.id if update.effective_user else 0
+        pending = self._pending_clarifications.pop(user_id, None)
+        if not pending:
+            if query.message:
+                await query.message.edit_text(
+                    "ℹ️ That clarification prompt has expired. Please resend your audit finding.",
+                )
+            return
+
+        action = (query.data or "").split(":", 1)[1] if ":" in (query.data or "") else ""
+        if action == "cancel":
+            if query.message:
+                await query.message.edit_text("✖️ Audit clarification cancelled. Send a new finding anytime.")
+            return
+
+        original = str(pending["original_finding"])
+        choices = list(pending.get("choices") or [])
+
+        if action == "all":
+            selected_label = "All / General Procedure Rules"
+            combined = original
+        else:
+            try:
+                idx = int(action)
+                selected_label = str(choices[idx])
+                combined = f"{original} (Specific case: {selected_label})"
+            except (ValueError, IndexError):
+                selected_label = "General"
+                combined = original
+
+        if query.message:
+            try:
+                await query.message.edit_text(
+                    f"✅ <b>Selected:</b> {html.escape(selected_label)}\n"
+                    "⏳ <i>Searching uploaded procedures &amp; drafting 9-section audit report...</i>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+
+        await self._safe_typing(update)
+        try:
+            report = await asyncio.to_thread(self.engine.analyze_finding, combined)
+            self._last_reports[user_id] = report
+            await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
+        except Exception as exc:
+            self.logger.exception("Error analyzing clarified audit finding")
+            if query.message:
+                await query.message.reply_text(
+                    f"⚠️ Unable to complete analysis right now: <code>{html.escape(str(exc)[:300])}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
 
     async def _send_export(self, update: Update, fmt: str) -> None:
         user = update.effective_user
@@ -799,6 +903,7 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx)$"))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_clarify_callback, pattern="^clarify:"))
     app.add_handler(MessageHandler(filters.Document.PDF, bot_handler.handle_pdf_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot_handler.handle_finding_message))
 
