@@ -7,6 +7,7 @@ import hashlib
 import html
 import io
 import logging
+import re
 import signal
 import tempfile
 import threading
@@ -25,6 +26,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -156,12 +158,22 @@ class AuditTelegramBot:
         chunks = split_telegram_message(html_text)
         for idx, chunk in enumerate(chunks):
             is_last = idx == len(chunks) - 1
-            await update.effective_message.reply_text(
-                chunk,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-                reply_markup=reply_markup if is_last else None,
-            )
+            markup = reply_markup if is_last else None
+            try:
+                await update.effective_message.reply_text(
+                    chunk,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    reply_markup=markup,
+                )
+            except BadRequest as exc:
+                self.logger.warning("HTML parse fallback in _reply_chunks (%s)", exc)
+                plain = html.unescape(re.sub(r"</?(?:b|i|code|pre|u|s|a)(?:\s[^>]*)?>", "", chunk))
+                await update.effective_message.reply_text(
+                    plain,
+                    disable_web_page_preview=True,
+                    reply_markup=markup,
+                )
 
     async def _require_auth(
         self,
@@ -795,7 +807,7 @@ class AuditTelegramBot:
                 await self._reply_chunks(
                     update,
                     "✉️ <b>Draft Internal Audit Observation Memo</b>\n\n"
-                    f"<pre>{html.escape(memo_text)}</pre>",
+                    f"{html.escape(memo_text)}",
                 )
             except Exception as exc:
                 self.logger.exception("Management memo draft error")
