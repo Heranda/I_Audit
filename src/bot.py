@@ -95,19 +95,32 @@ def _start_health_server(port: int, logger: logging.Logger) -> None:
     logger.info("Health check server listening on 0.0.0.0:%d", port)
 
 
-def _export_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+def _export_keyboard(basket_count: int = 0) -> InlineKeyboardMarkup:
+    rows = [
         [
+            InlineKeyboardButton("📄 Working Paper (.docx)", callback_data="export_docx"),
+            InlineKeyboardButton("📊 Issue Tracker (.xlsx)", callback_data="export_xlsx"),
+        ],
+        [
+            InlineKeyboardButton("🔎 Deep-Dive All Books", callback_data="audit_deep"),
+            InlineKeyboardButton("✉️ Management Memo", callback_data="audit_memo"),
+        ],
+        [
+            InlineKeyboardButton(
+                f"➕ Add to Batch ({basket_count} saved)",
+                callback_data="batch_add",
+            ),
+        ],
+    ]
+    if basket_count >= 1:
+        rows.append(
             [
-                InlineKeyboardButton("📄 Working Paper (.docx)", callback_data="export_docx"),
-                InlineKeyboardButton("📊 Issue Tracker (.xlsx)", callback_data="export_xlsx"),
-            ],
-            [
-                InlineKeyboardButton("🔎 Deep-Dive All Books", callback_data="audit_deep"),
-                InlineKeyboardButton("✉️ Management Memo", callback_data="audit_memo"),
-            ],
-        ]
-    )
+                InlineKeyboardButton(f"📦 Export Batch .docx ({basket_count})", callback_data="batch_docx"),
+                InlineKeyboardButton(f"📊 Batch Tracker .xlsx ({basket_count})", callback_data="batch_xlsx"),
+                InlineKeyboardButton("🗑️ Clear", callback_data="batch_clear"),
+            ]
+        )
+    return InlineKeyboardMarkup(rows)
 
 
 def _clarify_keyboard(choices: list[str]) -> InlineKeyboardMarkup:
@@ -143,15 +156,21 @@ class AuditTelegramBot:
         self.ocr_engine = ocr_engine
         self._last_reports: dict[int, AuditReport] = {}
         self._last_findings: dict[int, str] = {}
+        self._audit_baskets: dict[int, list[AuditReport]] = {}
+        self._message_reports: dict[int, AuditReport] = {}
         self._pending_clarifications: dict[int, dict[str, object]] = {}
         self._active_uploads: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
+
+    def _report_keyboard(self, user_id: int) -> InlineKeyboardMarkup:
+        return _export_keyboard(len(self._audit_baskets.get(user_id, [])))
 
     async def _reply_chunks(
         self,
         update: Update,
         html_text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
+        track_report: AuditReport | None = None,
     ) -> None:
         if not update.effective_message:
             return
@@ -159,8 +178,9 @@ class AuditTelegramBot:
         for idx, chunk in enumerate(chunks):
             is_last = idx == len(chunks) - 1
             markup = reply_markup if is_last else None
+            sent_msg = None
             try:
-                await update.effective_message.reply_text(
+                sent_msg = await update.effective_message.reply_text(
                     chunk,
                     parse_mode=ParseMode.HTML,
                     disable_web_page_preview=True,
@@ -169,11 +189,16 @@ class AuditTelegramBot:
             except BadRequest as exc:
                 self.logger.warning("HTML parse fallback in _reply_chunks (%s)", exc)
                 plain = html.unescape(re.sub(r"</?(?:b|i|code|pre|u|s|a)(?:\s[^>]*)?>", "", chunk))
-                await update.effective_message.reply_text(
+                sent_msg = await update.effective_message.reply_text(
                     plain,
                     disable_web_page_preview=True,
                     reply_markup=markup,
                 )
+            if is_last and track_report is not None and sent_msg is not None and hasattr(sent_msg, "message_id"):
+                self._message_reports[sent_msg.message_id] = track_report
+                if len(self._message_reports) > 500:
+                    oldest_key = next(iter(self._message_reports))
+                    self._message_reports.pop(oldest_key, None)
 
     async def _require_auth(
         self,
@@ -688,7 +713,12 @@ class AuditTelegramBot:
 
             self._last_findings[user_id] = analyzed_input
             self._last_reports[user_id] = result
-            await self._reply_chunks(update, result.to_telegram_html(), reply_markup=_export_keyboard())
+            await self._reply_chunks(
+                update,
+                result.to_telegram_html(),
+                reply_markup=self._report_keyboard(user_id),
+                track_report=result,
+            )
         except Exception as exc:
             self.logger.exception("Error analyzing audit finding")
             try:
@@ -753,7 +783,12 @@ class AuditTelegramBot:
             report = await asyncio.to_thread(self.engine.analyze_finding, combined)
             self._last_findings[user_id] = combined
             self._last_reports[user_id] = report
-            await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
+            await self._reply_chunks(
+                update,
+                report.to_telegram_html(),
+                reply_markup=self._report_keyboard(user_id),
+                track_report=report,
+            )
         except Exception as exc:
             self.logger.exception("Error analyzing clarified audit finding")
             if query.message:
@@ -792,7 +827,8 @@ class AuditTelegramBot:
                     update,
                     "🔎 <b>Deep-Dive Cross-Book Analysis (All Procedures &amp; Directives)</b>\n\n"
                     + deep_report.to_telegram_html(),
-                    reply_markup=_export_keyboard(),
+                    reply_markup=self._report_keyboard(user_id),
+                    track_report=deep_report,
                 )
             except Exception as exc:
                 self.logger.exception("Deep-dive error")
@@ -817,32 +853,53 @@ class AuditTelegramBot:
                         parse_mode=ParseMode.HTML,
                     )
 
-    async def _send_export(self, update: Update, fmt: str) -> None:
+    async def _send_export(self, update: Update, fmt: str, batch: bool = False) -> None:
         user = update.effective_user
         user_id = user.id if user else 0
         auditor_label = f"@{user.username}" if (user and user.username) else f"Auditor {user_id}"
-        report = self._last_reports.get(user_id)
 
         msg = update.effective_message
         if not msg:
             return
 
-        if report is None:
-            await msg.reply_text(
-                "No recent audit finding found to export. Send an audit observation first, then export it."
-            )
-            return
+        if batch:
+            basket = self._audit_baskets.get(user_id, [])
+            if not basket:
+                await msg.reply_text(
+                    "Your Audit Batch is currently empty. Tap <b>➕ Add to Batch</b> below any finding first.",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            target: AuditReport | list[AuditReport] = basket
+            count = len(basket)
+        else:
+            report = self._last_reports.get(user_id)
+            if report is None:
+                await msg.reply_text(
+                    "No recent audit finding found to export. Send an audit observation first, then export it."
+                )
+                return
+            target = report
+            count = 1
 
         if fmt == "docx":
             data_bytes, filename = await asyncio.to_thread(
-                export_working_paper_docx, report, auditor_label
+                export_working_paper_docx, target, auditor_label
             )
-            caption = "📄 Internal Audit Working Paper (.docx)"
+            caption = (
+                f"📦 Consolidated Audit Working Paper ({count} Findings, .docx)"
+                if batch
+                else "📄 Internal Audit Working Paper (.docx)"
+            )
         else:
             data_bytes, filename = await asyncio.to_thread(
-                export_issue_tracker_xlsx, report, auditor_label
+                export_issue_tracker_xlsx, target, auditor_label
             )
-            caption = "📊 Internal Audit Issue Tracker (.xlsx)"
+            caption = (
+                f"📊 Consolidated Audit Issue Tracker ({count} Findings, .xlsx)"
+                if batch
+                else "📊 Internal Audit Issue Tracker (.xlsx)"
+            )
 
         bio = io.BytesIO(data_bytes)
         bio.name = filename
@@ -851,12 +908,27 @@ class AuditTelegramBot:
     async def cmd_export_docx(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/export_docx"):
             return
-        await self._send_export(update, "docx")
+        await self._send_export(update, "docx", batch=False)
 
     async def cmd_export_xlsx(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/export_xlsx"):
             return
-        await self._send_export(update, "xlsx")
+        await self._send_export(update, "xlsx", batch=False)
+
+    async def cmd_export_batch(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/export_batch"):
+            return
+        await self._send_export(update, "docx", batch=True)
+        if self._audit_baskets.get(update.effective_user.id if update.effective_user else 0):
+            await self._send_export(update, "xlsx", batch=True)
+
+    async def cmd_clear_batch(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/clear_batch"):
+            return
+        uid = update.effective_user.id if update.effective_user else 0
+        self._audit_baskets.pop(uid, None)
+        if update.effective_message:
+            await update.effective_message.reply_text("🗑️ Audit Report Batch cleared.")
 
     async def handle_export_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -868,9 +940,64 @@ class AuditTelegramBot:
             return
 
         if query.data == "export_docx":
-            await self._send_export(update, "docx")
+            await self._send_export(update, "docx", batch=False)
         elif query.data == "export_xlsx":
-            await self._send_export(update, "xlsx")
+            await self._send_export(update, "xlsx", batch=False)
+
+    async def handle_batch_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query:
+            return
+
+        if not await self._require_auth(update, f"callback:{query.data}"):
+            await query.answer()
+            return
+
+        user_id = update.effective_user.id if update.effective_user else 0
+        msg_id = query.message.message_id if query.message and hasattr(query.message, "message_id") else None
+
+        if query.data == "batch_add":
+            target_report = (
+                self._message_reports.get(msg_id) if msg_id is not None else None
+            ) or self._last_reports.get(user_id)
+            if target_report is None:
+                await query.answer("No finding found to add.", show_alert=True)
+                return
+
+            basket = self._audit_baskets.setdefault(user_id, [])
+            already_added = any(
+                r.condition == target_report.condition and r.criteria == target_report.criteria
+                for r in basket
+            )
+            if not already_added:
+                basket.append(target_report)
+                toast = f"✅ Added to Batch ({len(basket)} findings saved)"
+            else:
+                toast = f"ℹ️ Already in Batch ({len(basket)} findings saved)"
+
+            await query.answer(toast)
+            if query.message and hasattr(query.message, "edit_reply_markup"):
+                try:
+                    await query.message.edit_reply_markup(reply_markup=self._report_keyboard(user_id))
+                except Exception:
+                    pass
+            return
+
+        if query.data == "batch_clear":
+            self._audit_baskets.pop(user_id, None)
+            await query.answer("🗑️ Audit Batch cleared")
+            if query.message and hasattr(query.message, "edit_reply_markup"):
+                try:
+                    await query.message.edit_reply_markup(reply_markup=self._report_keyboard(user_id))
+                except Exception:
+                    pass
+            return
+
+        await query.answer()
+        if query.data == "batch_docx":
+            await self._send_export(update, "docx", batch=True)
+        elif query.data == "batch_xlsx":
+            await self._send_export(update, "xlsx", batch=True)
 
 
 async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
@@ -881,6 +1008,8 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("search", "Keyword search across uploaded policies"),
         BotCommand("export_docx", "Export latest finding as Word Working Paper (.docx)"),
         BotCommand("export_xlsx", "Export latest finding as Excel Issue Tracker (.xlsx)"),
+        BotCommand("export_batch", "Export all saved batch findings (.docx + .xlsx)"),
+        BotCommand("clear_batch", "Clear saved findings in your current batch"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
         BotCommand("delete_doc", "(Admin) Remove an indexed document"),
         BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
@@ -994,7 +1123,10 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
+    app.add_handler(CommandHandler("export_batch", bot_handler.cmd_export_batch))
+    app.add_handler(CommandHandler("clear_batch", bot_handler.cmd_clear_batch))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx)$"))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_batch_callback, pattern="^batch_(add|docx|xlsx|clear)$"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_clarify_callback, pattern="^clarify:"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_audit_action_callback, pattern="^audit_(deep|memo)$"))
     app.add_handler(MessageHandler(filters.Document.PDF, bot_handler.handle_pdf_upload))

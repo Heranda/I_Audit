@@ -820,6 +820,136 @@ def test_power_upgrades_cache_multi_search_verification_and_memo(tmp_path: Path)
     asyncio.run(_run())
 
 
+def test_multi_finding_batch_working_paper_and_row_tracker(tmp_path: Path) -> None:
+    from src.audit_engine import AuditReport
+    from src.bot import AuditTelegramBot
+    from src.security import AccessController
+
+    r1 = AuditReport(
+        condition="Teller drawer exceeded intraday cash limit.",
+        criteria="Branch Operations Procedure (Edition 2) — Section 4.2, Page 15",
+        root_cause="• Missing EOD vault verification.",
+        risk_type="Operational Risk",
+        risk_severity="High — Excess cash theft exposure.",
+        control_gap="Operating Effectiveness Failure — Dual custody bypassed.",
+        potential_impact="• Direct cash loss up to ETB 850,000.",
+        recommendation="1. Enforce EOD vault lock.",
+        verification_evidence="☐ Vault Register",
+        retrieved_chunks=[],
+    )
+    r2 = AuditReport(
+        condition="Outgoing RTGS transfer posted without customer signature.",
+        criteria="Branch Operations Procedure (Edition 2) — Section 6.4, Page 42",
+        root_cause="• Maker skipped signature verification.",
+        risk_type="Fraud / Internal Control Risk",
+        risk_severity="Medium — Unauthorized transfer risk.",
+        control_gap="Operating Effectiveness Failure — Checker did not inspect voucher.",
+        potential_impact="• Potential customer dispute and reimbursement liability.",
+        recommendation="1. Enforce specimen signature check before RTGS release.",
+        verification_evidence="☐ Signed RTGS voucher & checker log",
+        retrieved_chunks=[],
+    )
+
+    docx_bytes, docx_name = export_working_paper_docx([r1, r2], auditor_label="@auditor", ref_id="IA-BATCH")
+    assert docx_name == "IA-BATCH_2_Findings.docx"
+    parsed_doc = Document(io.BytesIO(docx_bytes))
+    doc_text = "\n".join(p.text for p in parsed_doc.paragraphs)
+    assert "CONSOLIDATED REPORT" in doc_text
+    assert "FINDING 1 OF 2" in doc_text and "FINDING 2 OF 2" in doc_text
+
+    xlsx_bytes, xlsx_name = export_issue_tracker_xlsx([r1, r2], auditor_label="@auditor", ref_id="IA-BATCH")
+    assert xlsx_name == "IA-BATCH_Tracker_2_Findings.xlsx"
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb["Audit Issue Tracker"]
+    assert ws.cell(row=2, column=1).value == "IA-BATCH-01"
+    assert ws.cell(row=3, column=1).value == "IA-BATCH-02"
+    assert ws.cell(row=2, column=5).value == "High"
+    assert ws.cell(row=3, column=5).value == "Medium"
+    assert "Summary & Citations" in wb.sheetnames
+
+    # Verify Telegram batch_add / batch_xlsx / batch_clear callbacks
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    store = KnowledgeBaseStore(db_path=tmp_path / "b.db", embedding_client=EmbeddingClient())
+    engine = AuditEngine(store=store, llm=FakeGroundedLLM())
+    logger = setup_logging(tmp_path / "b.log")
+    settings = Settings(
+        telegram_bot_token="test-token",
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "b.db",
+        log_file=tmp_path / "b.log",
+    )
+    bot = AuditTelegramBot(settings, AccessController({1001}, {9001}, logger=logger), store, engine, logger)
+
+    class _FakeUser:
+        id = 1001
+        username = "auditor"
+
+    class _FakeMsg:
+        def __init__(self, mid: int) -> None:
+            self.message_id = mid
+            self.docs: list[str] = []
+            self.edited_markup = None
+
+        async def edit_reply_markup(self, reply_markup=None) -> None:
+            self.edited_markup = reply_markup
+
+        async def reply_document(self, document, caption: str = "") -> None:
+            self.docs.append(caption)
+
+    async def _run_batch() -> None:
+        m1 = _FakeMsg(101)
+        bot._message_reports[101] = r1
+        bot._last_reports[1001] = r1
+        await bot.handle_batch_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_message=m1,
+                callback_query=SimpleNamespace(data="batch_add", message=m1, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        m2 = _FakeMsg(102)
+        bot._message_reports[102] = r2
+        bot._last_reports[1001] = r2
+        await bot.handle_batch_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_message=m2,
+                callback_query=SimpleNamespace(data="batch_add", message=m2, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        assert len(bot._audit_baskets[1001]) == 2
+        cbs = [b.callback_data for row in m2.edited_markup.inline_keyboard for b in row]
+        assert "batch_docx" in cbs and "batch_xlsx" in cbs
+
+        await bot.handle_batch_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_message=m2,
+                callback_query=SimpleNamespace(data="batch_xlsx", message=m2, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        assert "2 Findings" in m2.docs[0]
+
+        await bot.handle_batch_callback(
+            SimpleNamespace(
+                effective_user=_FakeUser(),
+                effective_message=m2,
+                callback_query=SimpleNamespace(data="batch_clear", message=m2, answer=AsyncMock()),
+            ),
+            SimpleNamespace(),
+        )
+        assert 1001 not in bot._audit_baskets
+
+    asyncio.run(_run_batch())
+
+
+
 
 
 
