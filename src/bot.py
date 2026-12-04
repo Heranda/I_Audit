@@ -280,6 +280,14 @@ class AuditTelegramBot:
         parts.append("\n\n".join(lines))
         await self._reply_chunks(update, "\n\n".join(parts))
 
+    async def _safe_typing(self, update: Update) -> None:
+        if not update.effective_chat:
+            return
+        try:
+            await update.effective_chat.send_action(ChatAction.TYPING)
+        except Exception as exc:
+            self.logger.warning("Non-fatal typing indicator error: %s", exc)
+
     async def cmd_search(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/search"):
             return
@@ -294,7 +302,7 @@ class AuditTelegramBot:
             )
             return
 
-        await update.effective_chat.send_action(ChatAction.TYPING)
+        await self._safe_typing(update)
         hits = await asyncio.to_thread(
             self.store.search,
             query,
@@ -553,7 +561,7 @@ class AuditTelegramBot:
             )
             return
 
-        await update.effective_chat.send_action(ChatAction.TYPING)
+        await self._safe_typing(update)
 
         try:
             report = await asyncio.to_thread(self.engine.analyze_finding, finding_text)
@@ -562,10 +570,13 @@ class AuditTelegramBot:
             await self._reply_chunks(update, report.to_telegram_html(), reply_markup=_export_keyboard())
         except Exception as exc:
             self.logger.exception("Error analyzing audit finding")
-            await update.effective_message.reply_text(
-                f"⚠️ Unable to complete analysis right now: <code>{html.escape(str(exc)[:300])}</code>",
-                parse_mode=ParseMode.HTML,
-            )
+            try:
+                await update.effective_message.reply_text(
+                    f"⚠️ Unable to complete analysis right now: <code>{html.escape(str(exc)[:300])}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                self.logger.exception("Failed sending error reply to Telegram")
 
     async def _send_export(self, update: Update, fmt: str) -> None:
         user = update.effective_user
