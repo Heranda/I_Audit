@@ -16,7 +16,14 @@ from pathlib import Path
 
 import tornado.web
 from tornado.httpserver import HTTPServer as TornadoHTTPServer
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputFile,
+    MenuButtonCommands,
+    Update,
+)
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import (
     Application,
@@ -384,6 +391,42 @@ class AuditTelegramBot:
                 parse_mode=ParseMode.HTML,
             )
 
+    async def cmd_rename_doc(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/rename_doc", admin=True):
+            return
+        if not update.effective_message:
+            return
+
+        raw_args = " ".join(context.args).strip()
+        if "|" not in raw_args:
+            await update.effective_message.reply_text(
+                "Usage: <code>/rename_doc filename.pdf | Official Procedure Name (Edition 2)</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        raw_name, new_title = [part.strip() for part in raw_args.split("|", 1)]
+        if not raw_name or not new_title:
+            await update.effective_message.reply_text(
+                "Usage: <code>/rename_doc filename.pdf | Official Procedure Name (Edition 2)</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        safe_name = sanitize_pdf_filename(raw_name)
+        renamed = await asyncio.to_thread(self.store.rename_document, safe_name, new_title)
+        if renamed:
+            await update.effective_message.reply_text(
+                f"✏️ Updated official procedure title for <code>{html.escape(safe_name)}</code> to:\n"
+                f"<b>{html.escape(new_title)}</b>",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await update.effective_message.reply_text(
+                f"Document <code>{html.escape(safe_name)}</code> was not found.",
+                parse_mode=ParseMode.HTML,
+            )
+
     async def _run_pdf_ingestion_job(
         self,
         safe_name: str,
@@ -715,10 +758,30 @@ def run_telegram_bot(
     )
     bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
 
+    async def _post_init(application: Application) -> None:
+        commands = [
+            BotCommand("start", "Start & overview of the audit assistant"),
+            BotCommand("help", "How to submit findings & confidentiality guide"),
+            BotCommand("list_docs", "View indexed procedures, editions & page counts"),
+            BotCommand("search", "Keyword search across uploaded policies"),
+            BotCommand("export_docx", "Export latest finding as Word Working Paper (.docx)"),
+            BotCommand("export_xlsx", "Export latest finding as Excel Issue Tracker (.xlsx)"),
+            BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
+            BotCommand("delete_doc", "(Admin) Remove an indexed document"),
+            BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
+        ]
+        try:
+            await application.bot.set_my_commands(commands)
+            await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+            logger.info("Registered Telegram /command menu button (%d commands)", len(commands))
+        except Exception as exc:
+            logger.warning("Failed to register Telegram command menu: %s", exc)
+
     app = (
         Application.builder()
         .token(settings.telegram_bot_token)
         .concurrent_updates(True)
+        .post_init(_post_init)
         .build()
     )
     app.add_handler(CommandHandler("start", bot_handler.cmd_start))
@@ -726,6 +789,7 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("list_docs", bot_handler.cmd_list_docs))
     app.add_handler(CommandHandler("search", bot_handler.cmd_search))
     app.add_handler(CommandHandler("reload", bot_handler.cmd_reload))
+    app.add_handler(CommandHandler("rename_doc", bot_handler.cmd_rename_doc))
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))

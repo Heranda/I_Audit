@@ -500,6 +500,20 @@ def test_web_portal_browser_ocr_ingest_and_passcode_auth(tmp_path: Path) -> None
                 r_list = await client.get("/api/docs", headers={"X-Admin-Passcode": "BankAuditSecret2026"})
                 assert len(r_list.json()["documents"]) == 1
 
+                # Rename via PATCH /api/docs
+                r_ren = await client.patch(
+                    "/api/docs",
+                    headers={"X-Admin-Passcode": "BankAuditSecret2026"},
+                    json={
+                        "filename": "Staff_Credit_Guideline.pdf",
+                        "doc_title": "Staff Credit Facility Allocation Guideline (Edition 1)",
+                    },
+                )
+                assert r_ren.status_code == 200
+                assert r_ren.json()["renamed"] is True
+                renamed_hits = store.search("staff housing loan 5x annual gross salary", top_k=3)
+                assert renamed_hits[0].doc_title == "Staff Credit Facility Allocation Guideline (Edition 1)"
+
                 r_del = await client.delete(
                     "/api/docs",
                     params={"filename": "Staff_Credit_Guideline.pdf"},
@@ -510,5 +524,28 @@ def test_web_portal_browser_ocr_ingest_and_passcode_auth(tmp_path: Path) -> None
             server.stop()
 
     asyncio.run(_run_portal_checks())
+
+
+def test_cover_page_ocr_noise_title_detection() -> None:
+    from src.pdf_processor import _detect_title_from_text
+
+    noisy_staff_cover = (
+        "wad - BR\n£11 -\nill\nTi ny nF T5d\nhi\nal\nil\n|\n"
+        "| \\ STAFF CREDIT FACILITY ALLOCATION\n"
+        "“1 \\ AND PRIORITIZATION GUIDELINE\n"
+    )
+    t1 = _detect_title_from_text(
+        "Staff_Credit_Facility_Allocation_And_Prioritization_Guidelene_._Nov._3.2026.pdf",
+        noisy_staff_cover,
+    )
+    assert "wad" not in t1.lower()
+    assert "STAFF CREDIT FACILITY ALLOCATION" in t1
+    assert "GUIDELINE" in t1
+
+    noisy_branch_cover = "A BRANCH OPERATIONS PROCEDURE\ni (Second Edition)\ni ef 0):\n| December, 2023\n"
+    t2 = _detect_title_from_text("Branch_Operations_Procedure_2nd_Edition_1_.pdf", noisy_branch_cover)
+    assert "BRANCH OPERATIONS PROCEDURE" in t2
+    assert "Second Edition" in t2
+
 
 

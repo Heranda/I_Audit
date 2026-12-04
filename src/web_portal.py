@@ -104,6 +104,26 @@ class DocsApiHandler(tornado.web.RequestHandler):
         self.logger.info("WEB_PORTAL | DELETE %s | deleted=%s", safe_name, deleted)
         self.finish(json.dumps({"deleted": deleted, "filename": safe_name}))
 
+    async def patch(self) -> None:
+        if not _check_passcode(self, self.app_settings.admin_upload_passcode):
+            return
+        try:
+            payload: dict[str, Any] = json.loads(self.request.body.decode("utf-8"))
+        except Exception:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Invalid JSON payload."}))
+            return
+        raw_name = str(payload.get("filename") or "").strip()
+        new_title = str(payload.get("doc_title") or "").strip()
+        if not raw_name or not new_title:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Missing filename or doc_title."}))
+            return
+        safe_name = sanitize_pdf_filename(raw_name)
+        renamed = await asyncio.to_thread(self.store.rename_document, safe_name, new_title)
+        self.logger.info("WEB_PORTAL | RENAME %s -> %s | ok=%s", safe_name, new_title, renamed)
+        self.finish(json.dumps({"renamed": renamed, "filename": safe_name, "doc_title": new_title}))
+
 
 class IngestPagesHandler(tornado.web.RequestHandler):
     """Accepts pre-extracted/browser-OCR'd page texts and indexes them confidentially."""
@@ -145,7 +165,8 @@ class IngestPagesHandler(tornado.web.RequestHandler):
             return
 
         safe_name = sanitize_pdf_filename(raw_filename)
-        doc_title = str(payload.get("doc_title") or "").strip()
+        custom_title = str(payload.get("custom_title") or payload.get("doc_title") or "").strip()
+        meta_title = str(payload.get("meta_title") or "").strip()
         file_hash = str(payload.get("file_hash") or "").strip()
 
         ordered = sorted(pages, key=lambda p: int(p.get("page_number", 0)))
@@ -160,10 +181,13 @@ class IngestPagesHandler(tornado.web.RequestHandler):
             safe_name,
             page_texts,
             file_hash,
-            doc_title,
+            custom_title,
             self.app_settings.chunk_size_chars,
             self.app_settings.chunk_overlap_chars,
             ocr_pages,
+            None,
+            None,
+            meta_title,
         )
         await asyncio.to_thread(self.store.ingest_processed_pdf, parsed, "web_portal")
 
@@ -249,6 +273,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <button id="btnLoadDocs" class="sec" type="button">Unlock &amp; Load Indexed Docs</button>
     </div>
 
+    <div class="row" style="margin-top:10px;">
+      <input id="customTitle" type="text" style="flex:1;min-width:260px;padding:10px 12px;border:1px solid var(--border);border-radius:7px;font-size:13.5px;" placeholder="Optional: Official Procedure / NBE Directive Name (e.g., Credit Procedure Edition 2, NBE Directive No. ...)" />
+    </div>
+
     <div id="dropZone" class="drop">
       <div><b>Drag &amp; drop PDF files here</b> or click to select (multiple PDFs supported)</div>
       <div style="font-size:12px;color:#64748b;margin-top:6px;">Supports both native text PDFs and scanned image PDFs (English OCR)</div>
@@ -272,6 +300,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
 
   const passEl = document.getElementById("passcode");
+  const customTitleEl = document.getElementById("customTitle");
   const dropZone = document.getElementById("dropZone");
   const fileInput = document.getElementById("fileInput");
   const progBar = document.getElementById("progBar");
@@ -382,7 +411,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       },
       body: JSON.stringify({
         filename: file.name,
-        doc_title: metaTitle,
+        custom_title: customTitleEl.value.trim(),
+        meta_title: metaTitle,
         file_hash: fileHash,
         pages,
       }),
@@ -422,7 +452,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       docsArea.textContent = "No documents indexed yet.";
       return;
     }
-    let html = `<table><thead><tr><th>Title</th><th>Ref</th><th>Pages</th><th>Chunks</th><th>Source</th><th>Action</th></tr></thead><tbody>`;
+    let html = `<table><thead><tr><th>Official Procedure / Directive Name</th><th>Ref</th><th>Pages</th><th>Chunks</th><th>Source</th><th>Actions</th></tr></thead><tbody>`;
     for (const d of docs) {
       html += `<tr>
         <td><b>${d.doc_title.replace(/</g,"&lt;")}</b></td>
@@ -430,11 +460,28 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <td>${d.total_pages}</td>
         <td>${d.chunk_count}</td>
         <td><span class="badge">${d.source_type}</span></td>
-        <td><button class="del" data-fn="${encodeURIComponent(d.filename)}">Delete</button></td>
+        <td style="white-space:nowrap;">
+          <button class="sec ren" style="padding:5px 9px;font-size:12px;margin-right:4px;" data-fn="${encodeURIComponent(d.filename)}" data-title="${encodeURIComponent(d.doc_title)}">Rename</button>
+          <button class="del" data-fn="${encodeURIComponent(d.filename)}">Delete</button>
+        </td>
       </tr>`;
     }
     html += `</tbody></table>`;
     docsArea.innerHTML = html;
+    docsArea.querySelectorAll("button.ren").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const fn = decodeURIComponent(btn.dataset.fn);
+        const cur = decodeURIComponent(btn.dataset.title);
+        const next = prompt(`Enter official Procedure / Policy / NBE Directive Name for ${fn}:`, cur);
+        if (!next || !next.trim()) return;
+        await fetch("/api/docs", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "X-Admin-Passcode": passEl.value.trim() },
+          body: JSON.stringify({ filename: fn, doc_title: next.trim() }),
+        });
+        await loadDocs();
+      });
+    });
     docsArea.querySelectorAll("button.del").forEach(btn => {
       btn.addEventListener("click", async () => {
         const fn = decodeURIComponent(btn.dataset.fn);

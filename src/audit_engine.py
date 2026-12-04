@@ -18,7 +18,7 @@ Your job is to analyze an auditor's field observation / finding against ONLY the
 
 CRITICAL GROUNDING & ACCURACY RULES:
 1. For the "criteria" field, you MUST rely STRICTLY and EXCLUSIVELY on the <retrieved_sources> provided in the prompt.
-2. Every citation in "criteria" MUST include the exact Document Title, Section/Article, and Page Number as stated in the source metadata (for example: "Branch Cash Operations SOP — Section 4.2: Teller Cash Holding Limits, Page 3").
+2. Every citation in "criteria" MUST clearly state the FULL official Procedure, Policy, or NBE Directive Name including its Edition or Directive Number (for example: "Branch Operations Procedure (Second Edition) — Section 4.2: Teller Cash Holding Limits, Page 15", "Credit Procedure (Edition 3) — Article 7.1, Page 22", or "NBE Directive No. SBB/xx/xxxx — Article 5, Page 3"), followed by Section/Article, Page Number, and the exact rule. NEVER use vague abbreviations or unknown short codes.
 3. Do NOT cite, recall, or invent any external laws, central bank directives, Basel standards, limits, or internal rules that do not appear in <retrieved_sources>.
 4. If <retrieved_sources> is empty OR none of the provided excerpts contain a rule/policy/directive applicable to the finding, set "criteria" strictly to:
    "Policy reference not found in uploaded documents."
@@ -29,7 +29,7 @@ OUTPUT FORMAT RULES:
 Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 9 string keys:
 {
   "condition": "Clear, factual summary of the issue observed based solely on the auditor's input.",
-  "criteria": "Exact citations of the violated policy, SOP, or directive from <retrieved_sources> (Document Title, Section/Article, Page Number, and the specific rule/limit), OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
+  "criteria": "Exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and the specific rule from <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
   "root_cause": "The underlying control weakness, supervision lapse, system gap, or process failure that allowed the issue to occur.",
   "risk_type": "Primary and (if applicable) secondary banking risk category from: Credit Risk, Operational Risk, Compliance / Regulatory Risk, AML / CFT & Financial Crime Risk, Fraud / Internal Control Risk, Liquidity / Market Risk, IT / Cybersecurity Risk, Governance / Reputational Risk.",
   "risk_severity": "High | Medium | Low — followed by a brief justification covering financial, operational, and compliance/regulatory impact.",
@@ -89,7 +89,7 @@ def _format_retrieved_sources(chunks: list[RetrievedChunk]) -> str:
     blocks = ["<retrieved_sources>"]
     for idx, ch in enumerate(chunks, start=1):
         blocks.append(
-            f'<source id="{idx}" document_title="{ch.doc_title}" filename="{ch.filename}" '
+            f'<source id="{idx}" official_procedure_name="{ch.doc_title}" filename="{ch.filename}" '
             f'section="{ch.section_heading}" page="{ch.page_number}" relevance="{ch.score:.3f}">\n'
             f"{ch.content}\n"
             f"</source>"

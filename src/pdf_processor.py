@@ -176,8 +176,110 @@ def _load_catalog(kb_dir: Path) -> dict[str, str]:
 
 def _clean_filename_title(filename: str) -> str:
     stem = Path(filename).stem
-    cleaned = re.sub(r"[_\-]+", " ", stem).strip()
+    cleaned = re.sub(r"[_\.]+", " ", stem)
+    cleaned = re.sub(r"\s*-\s*", " ", cleaned)
+    # Remove trailing duplicate download markers like "(1)" or trailing lone " 1"
+    cleaned = re.sub(r"\s*(?:\(\d+\)|\b[1-9]\b)\s*$", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned or filename
+
+
+_DOC_TITLE_KEYWORDS_RE = re.compile(
+    r"\b(?:procedure|policy|guideline|directive|manual|circular|regulation|framework|standard|charter|code|sop|nbe)\b",
+    re.I,
+)
+_EDITION_OR_NUMBER_RE = re.compile(
+    r"(?:\b(?:edition|ed\.|version|rev|revision|directive\s+no|circular\s+no|sbb|mfi|nbe)\b|\((?:first|second|third|fourth|\d+(?:st|nd|rd|th))\s+edition\))",
+    re.I,
+)
+
+
+def _strip_ocr_edge_noise(line: str) -> str:
+    # Strip stray OCR border/logo symbols at the start/end of a line
+    cleaned = re.sub(r"^[\|\[\]\{\}\\/“”\"'`~*·•\-_=+£$€0-9\s]{1,8}(?=[A-Za-z])", "", line).strip()
+    cleaned = re.sub(r"\s*[\|\[\]\{\}\\/~*·•_£$€]+$", "", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _is_clean_title_line(line: str) -> bool:
+    if not line or len(line) < 10 or len(line) > 130:
+        return False
+    if line.lower().startswith(("page ", "table of contents", "confidential")):
+        return False
+    alpha = sum(c.isalpha() for c in line)
+    if alpha < 8:
+        return False
+    ratio = alpha / len(line)
+    if ratio < 0.62:
+        return False
+    words = [w for w in re.findall(r"[A-Za-z]{3,}", line)]
+    if len(words) < 2:
+        return False
+    return True
+
+
+def _detect_title_from_text(
+    filename: str,
+    first_page_text: str,
+    catalog: dict[str, str] | None = None,
+    meta_title: str = "",
+) -> str:
+    cat = catalog or {}
+    if filename in cat and cat[filename].strip():
+        return cat[filename].strip()
+
+    cleaned_meta = re.sub(r"\s+", " ", meta_title or "").strip()
+    if (
+        cleaned_meta
+        and len(cleaned_meta) >= 8
+        and not any(g in cleaned_meta.lower() for g in _GENERIC_TITLES)
+        and not cleaned_meta.lower().endswith((".docx", ".doc", ".pdf"))
+        and _is_clean_title_line(cleaned_meta)
+    ):
+        return cleaned_meta[:160]
+
+    if first_page_text.strip():
+        raw_lines = [re.sub(r"\s+", " ", ln).strip() for ln in first_page_text.splitlines()]
+        clean_lines = [_strip_ocr_edge_noise(ln) for ln in raw_lines if ln]
+        clean_lines = [ln for ln in clean_lines if ln and len(ln) >= 4]
+
+        # Pass 1: prefer lines explicitly naming a Procedure / Policy / Guideline / NBE Directive
+        for idx, ln in enumerate(clean_lines[:20]):
+            if _is_clean_title_line(ln) and _DOC_TITLE_KEYWORDS_RE.search(ln):
+                title = ln
+                # Include preceding line if title was split across two cover lines (e.g. "... ALLOCATION" + "AND PRIORITIZATION GUIDELINE")
+                if idx > 0 and _is_clean_title_line(clean_lines[idx - 1]):
+                    prev = clean_lines[idx - 1]
+                    if (
+                        (prev.isupper() and title.isupper())
+                        or title.lower().startswith(("and ", "of ", "for ", "guideline", "procedure", "policy", "directive"))
+                    ) and len(f"{prev} {title}") <= 150:
+                        title = f"{prev} {title}"
+                # Join continuation line (e.g. "AND PRIORITIZATION GUIDELINE" or "(Second Edition)")
+                if idx + 1 < len(clean_lines):
+                    nxt = clean_lines[idx + 1]
+                    if _is_clean_title_line(nxt) or _EDITION_OR_NUMBER_RE.search(nxt):
+                        if not re.match(r"^(?:effective|date|page|prepared|approved|confidential)\b", nxt, re.I):
+                            sep = " " if (title.isupper() and nxt.isupper()) or nxt.startswith("(") else " - "
+                            if len(f"{title}{sep}{nxt}") <= 150:
+                                title = f"{title}{sep}{nxt}"
+                # Also append edition/date line if at idx + 2
+                if idx + 2 < len(clean_lines) and _EDITION_OR_NUMBER_RE.search(clean_lines[idx + 2]):
+                    ed = clean_lines[idx + 2]
+                    if ed not in title and len(f"{title} {ed}") <= 160:
+                        title = f"{title} {ed}"
+                return title[:160]
+
+        # Pass 2: first clean, high-alpha line on page 1
+        for idx, ln in enumerate(clean_lines[:15]):
+            if _is_clean_title_line(ln):
+                if idx + 1 < len(clean_lines) and _is_clean_title_line(clean_lines[idx + 1]) and len(ln) < 55:
+                    combined = f"{ln} {clean_lines[idx + 1]}"
+                    if len(combined) <= 150:
+                        return combined
+                return ln[:150]
+
+    return _clean_filename_title(filename)
 
 
 def _detect_doc_title(
@@ -186,35 +288,14 @@ def _detect_doc_title(
     catalog: dict[str, str],
     first_page_text: str = "",
 ) -> str:
-    if filename in catalog and catalog[filename].strip():
-        return catalog[filename].strip()
-
     meta_title = (doc.metadata or {}).get("title", "") or ""
-    meta_title = re.sub(r"\s+", " ", meta_title).strip()
-    if (
-        meta_title
-        and len(meta_title) >= 4
-        and not any(g in meta_title.lower() for g in _GENERIC_TITLES)
-        and not meta_title.lower().endswith(".docx")
-        and not meta_title.lower().endswith(".doc")
-    ):
-        return meta_title[:160]
-
     page1_txt = first_page_text or (doc[0].get_text("text") if len(doc) > 0 else "") or ""
-    if page1_txt.strip():
-        lines = [re.sub(r"\s+", " ", ln).strip() for ln in page1_txt.splitlines()]
-        lines = [ln for ln in lines if ln and len(ln) >= 4]
-        if lines:
-            candidate = lines[0]
-            if len(candidate) <= 120 and not candidate.lower().startswith("page "):
-                if len(lines) > 1 and len(candidate) < 55 and len(lines[1]) < 80:
-                    if not re.match(r"^(?:effective|version|date|page|confidential)\b", lines[1], re.I):
-                        combined = f"{candidate} - {lines[1]}"
-                        if len(combined) <= 140:
-                            return combined
-                return candidate[:140]
-
-    return _clean_filename_title(filename)
+    return _detect_title_from_text(
+        filename=filename,
+        first_page_text=page1_txt,
+        catalog=catalog,
+        meta_title=meta_title,
+    )
 
 
 def is_heading_line(line: str) -> bool:
@@ -286,42 +367,6 @@ def _split_text_with_overlap(text: str, max_chars: int, overlap_chars: int) -> l
         start = next_start
 
     return chunks
-
-
-def _detect_title_from_text(
-    filename: str,
-    first_page_text: str,
-    catalog: dict[str, str] | None = None,
-    meta_title: str = "",
-) -> str:
-    cat = catalog or {}
-    if filename in cat and cat[filename].strip():
-        return cat[filename].strip()
-
-    cleaned_meta = re.sub(r"\s+", " ", meta_title or "").strip()
-    if (
-        cleaned_meta
-        and len(cleaned_meta) >= 4
-        and not any(g in cleaned_meta.lower() for g in _GENERIC_TITLES)
-        and not cleaned_meta.lower().endswith(".docx")
-        and not cleaned_meta.lower().endswith(".doc")
-    ):
-        return cleaned_meta[:160]
-
-    if first_page_text.strip():
-        lines = [re.sub(r"\s+", " ", ln).strip() for ln in first_page_text.splitlines()]
-        lines = [ln for ln in lines if ln and len(ln) >= 4]
-        if lines:
-            candidate = lines[0]
-            if len(candidate) <= 120 and not candidate.lower().startswith("page "):
-                if len(lines) > 1 and len(candidate) < 55 and len(lines[1]) < 80:
-                    if not re.match(r"^(?:effective|version|date|page|confidential)\b", lines[1], re.I):
-                        combined = f"{candidate} - {lines[1]}"
-                        if len(combined) <= 140:
-                            return combined
-                return candidate[:140]
-
-    return _clean_filename_title(filename)
 
 
 def build_processed_pdf_from_pages(

@@ -339,6 +339,30 @@ class KnowledgeBaseStore:
             conn.commit()
             return cur.rowcount > 0
 
+    def rename_document(self, filename: str, new_title: str) -> bool:
+        cleaned = " ".join(new_title.split()).strip()[:160]
+        if not cleaned:
+            return False
+
+        if self.is_supabase:
+            resp = self._sb_request(
+                "PATCH",
+                "documents",
+                params={"filename": f"eq.{filename}"},
+                json_body={"doc_title": cleaned},
+                prefer="return=representation",
+            )
+            return len(resp.json()) > 0
+
+        p1, p2 = self._ph(), self._ph()
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE documents SET doc_title = {p1} WHERE filename = {p2}",
+                (cleaned, filename),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
     def clear_all(self) -> None:
         if self.is_supabase:
             self._sb_request("DELETE", "chunks", params={"chunk_id": "gte.0"})
