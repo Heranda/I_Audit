@@ -677,6 +677,26 @@ class AuditTelegramBot:
             await self._send_export(update, "xlsx")
 
 
+async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
+    commands = [
+        BotCommand("start", "Start & overview of the audit assistant"),
+        BotCommand("help", "How to submit findings & confidentiality guide"),
+        BotCommand("list_docs", "View indexed procedures, editions & page counts"),
+        BotCommand("search", "Keyword search across uploaded policies"),
+        BotCommand("export_docx", "Export latest finding as Word Working Paper (.docx)"),
+        BotCommand("export_xlsx", "Export latest finding as Excel Issue Tracker (.xlsx)"),
+        BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
+        BotCommand("delete_doc", "(Admin) Remove an indexed document"),
+        BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
+    ]
+    try:
+        await app.bot.set_my_commands(commands)
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        logger.info("Registered Telegram /command menu button (%d commands)", len(commands))
+    except Exception as exc:
+        logger.warning("Failed to register Telegram command menu: %s", exc)
+
+
 async def _run_unified_webhook_server(
     app: Application,
     settings: Settings,
@@ -688,6 +708,7 @@ async def _run_unified_webhook_server(
     full_webhook_url = f"{settings.webhook_url}/webhook"
 
     await app.initialize()
+    await _register_bot_menu(app, logger)
     await app.start()
     await app.bot.set_webhook(
         url=full_webhook_url,
@@ -759,23 +780,7 @@ def run_telegram_bot(
     bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
 
     async def _post_init(application: Application) -> None:
-        commands = [
-            BotCommand("start", "Start & overview of the audit assistant"),
-            BotCommand("help", "How to submit findings & confidentiality guide"),
-            BotCommand("list_docs", "View indexed procedures, editions & page counts"),
-            BotCommand("search", "Keyword search across uploaded policies"),
-            BotCommand("export_docx", "Export latest finding as Word Working Paper (.docx)"),
-            BotCommand("export_xlsx", "Export latest finding as Excel Issue Tracker (.xlsx)"),
-            BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
-            BotCommand("delete_doc", "(Admin) Remove an indexed document"),
-            BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
-        ]
-        try:
-            await application.bot.set_my_commands(commands)
-            await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            logger.info("Registered Telegram /command menu button (%d commands)", len(commands))
-        except Exception as exc:
-            logger.warning("Failed to register Telegram command menu: %s", exc)
+        await _register_bot_menu(application, logger)
 
     app = (
         Application.builder()
