@@ -59,6 +59,7 @@ class Settings:
     delete_raw_pdf_after_ingest: bool = True
     delete_uploaded_pdf_message: bool = True
     kb_encryption_key: str = ""
+    admin_upload_passcode: str = ""
 
     llm_provider: str = "gemini"  # "gemini" | "groq" | "ollama"
 
@@ -133,6 +134,7 @@ class Settings:
             delete_raw_pdf_after_ingest=_parse_bool(os.getenv("DELETE_RAW_PDF_AFTER_INGEST"), True),
             delete_uploaded_pdf_message=_parse_bool(os.getenv("DELETE_UPLOADED_PDF_MESSAGE"), True),
             kb_encryption_key=os.getenv("KB_ENCRYPTION_KEY", "").strip(),
+            admin_upload_passcode=os.getenv("ADMIN_UPLOAD_PASSCODE", "").strip(),
             llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash").strip(),

@@ -288,6 +288,125 @@ def _split_text_with_overlap(text: str, max_chars: int, overlap_chars: int) -> l
     return chunks
 
 
+def _detect_title_from_text(
+    filename: str,
+    first_page_text: str,
+    catalog: dict[str, str] | None = None,
+    meta_title: str = "",
+) -> str:
+    cat = catalog or {}
+    if filename in cat and cat[filename].strip():
+        return cat[filename].strip()
+
+    cleaned_meta = re.sub(r"\s+", " ", meta_title or "").strip()
+    if (
+        cleaned_meta
+        and len(cleaned_meta) >= 4
+        and not any(g in cleaned_meta.lower() for g in _GENERIC_TITLES)
+        and not cleaned_meta.lower().endswith(".docx")
+        and not cleaned_meta.lower().endswith(".doc")
+    ):
+        return cleaned_meta[:160]
+
+    if first_page_text.strip():
+        lines = [re.sub(r"\s+", " ", ln).strip() for ln in first_page_text.splitlines()]
+        lines = [ln for ln in lines if ln and len(ln) >= 4]
+        if lines:
+            candidate = lines[0]
+            if len(candidate) <= 120 and not candidate.lower().startswith("page "):
+                if len(lines) > 1 and len(candidate) < 55 and len(lines[1]) < 80:
+                    if not re.match(r"^(?:effective|version|date|page|confidential)\b", lines[1], re.I):
+                        combined = f"{candidate} - {lines[1]}"
+                        if len(combined) <= 140:
+                            return combined
+                return candidate[:140]
+
+    return _clean_filename_title(filename)
+
+
+def build_processed_pdf_from_pages(
+    filename: str,
+    page_texts: list[str],
+    file_hash: str,
+    doc_title: str = "",
+    chunk_size_chars: int = 1000,
+    chunk_overlap_chars: int = 150,
+    ocr_pages: list[int] | None = None,
+    ocr_warning_pages: list[int] | None = None,
+    catalog: dict[str, str] | None = None,
+    meta_title: str = "",
+) -> ProcessedPdf:
+    """Build section- and page-accurate chunks from pre-extracted page texts (e.g., Browser OCR)."""
+    total_pages = len(page_texts)
+    first_page_text = page_texts[0] if page_texts else ""
+    resolved_title = (doc_title or "").strip() or _detect_title_from_text(
+        filename=filename,
+        first_page_text=first_page_text,
+        catalog=catalog,
+        meta_title=meta_title,
+    )
+
+    chunks: list[PdfChunk] = []
+    active_heading = "General / Document Overview"
+    global_chunk_idx = 0
+    warn_pages = list(ocr_warning_pages) if ocr_warning_pages is not None else []
+
+    for page_idx, raw_text in enumerate(page_texts):
+        page_num = page_idx + 1
+        stripped = (raw_text or "").strip()
+        if len(stripped) < 20 and ocr_warning_pages is None:
+            warn_pages.append(page_num)
+        if not stripped:
+            continue
+
+        lines = _clean_page_lines(stripped)
+        segments: list[tuple[str, list[str]]] = []
+        current_lines: list[str] = []
+        current_heading = active_heading
+
+        for line in lines:
+            if is_heading_line(line):
+                if any(ln.strip() for ln in current_lines):
+                    segments.append((current_heading, current_lines))
+                    current_lines = []
+                current_heading = line.strip()
+                active_heading = current_heading
+                current_lines.append(line.strip())
+            else:
+                current_lines.append(line)
+
+        if any(ln.strip() for ln in current_lines):
+            segments.append((current_heading, current_lines))
+
+        for seg_heading, seg_lines in segments:
+            seg_text = "\n".join(seg_lines)
+            seg_text = re.sub(r"\n{3,}", "\n\n", seg_text).strip()
+            if not seg_text:
+                continue
+            for piece in _split_text_with_overlap(seg_text, chunk_size_chars, chunk_overlap_chars):
+                chunks.append(
+                    PdfChunk(
+                        doc_title=resolved_title,
+                        filename=filename,
+                        page_number=page_num,
+                        section_heading=seg_heading,
+                        chunk_index=global_chunk_idx,
+                        content=piece,
+                    )
+                )
+                global_chunk_idx += 1
+
+    return ProcessedPdf(
+        filename=filename,
+        doc_title=resolved_title,
+        file_hash=file_hash,
+        total_pages=total_pages,
+        chunks=chunks,
+        ocr_pages=list(ocr_pages or []),
+        ocr_warning_pages=warn_pages,
+    )
+
+
 def process_pdf(
     pdf_path: Path,
     chunk_size_chars: int = 1000,
@@ -307,6 +426,7 @@ def process_pdf(
     doc = pymupdf.open(pdf_path)
     try:
         total_pages = len(doc)
+        meta_title = (doc.metadata or {}).get("title", "") or ""
         page_texts: list[str] = []
         ocr_pages: list[int] = []
         ocr_warning_pages: list[int] = []
@@ -334,63 +454,16 @@ def process_pdf(
             if page_num % 5 == 0:
                 gc.collect()
 
-        first_page_text = page_texts[0] if page_texts else ""
-        doc_title = _detect_doc_title(doc, filename, cat, first_page_text=first_page_text)
-
-        chunks: list[PdfChunk] = []
-        active_heading = "General / Document Overview"
-        global_chunk_idx = 0
-
-        for page_idx, raw_text in enumerate(page_texts):
-            page_num = page_idx + 1
-            if not raw_text:
-                continue
-
-            lines = _clean_page_lines(raw_text)
-            segments: list[tuple[str, list[str]]] = []
-            current_lines: list[str] = []
-            current_heading = active_heading
-
-            for line in lines:
-                if is_heading_line(line):
-                    if any(ln.strip() for ln in current_lines):
-                        segments.append((current_heading, current_lines))
-                        current_lines = []
-                    current_heading = line.strip()
-                    active_heading = current_heading
-                    current_lines.append(line.strip())
-                else:
-                    current_lines.append(line)
-
-            if any(ln.strip() for ln in current_lines):
-                segments.append((current_heading, current_lines))
-
-            for seg_heading, seg_lines in segments:
-                seg_text = "\n".join(seg_lines)
-                seg_text = re.sub(r"\n{3,}", "\n\n", seg_text).strip()
-                if not seg_text:
-                    continue
-                for piece in _split_text_with_overlap(seg_text, chunk_size_chars, chunk_overlap_chars):
-                    chunks.append(
-                        PdfChunk(
-                            doc_title=doc_title,
-                            filename=filename,
-                            page_number=page_num,
-                            section_heading=seg_heading,
-                            chunk_index=global_chunk_idx,
-                            content=piece,
-                        )
-                    )
-                    global_chunk_idx += 1
-
-        return ProcessedPdf(
+        return build_processed_pdf_from_pages(
             filename=filename,
-            doc_title=doc_title,
+            page_texts=page_texts,
             file_hash=file_hash,
-            total_pages=total_pages,
-            chunks=chunks,
+            chunk_size_chars=chunk_size_chars,
+            chunk_overlap_chars=chunk_overlap_chars,
             ocr_pages=ocr_pages,
             ocr_warning_pages=ocr_warning_pages,
+            catalog=cat,
+            meta_title=meta_title,
         )
     finally:
         doc.close()

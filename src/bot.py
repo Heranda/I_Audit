@@ -7,12 +7,15 @@ import hashlib
 import html
 import io
 import logging
+import signal
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import tornado.web
+from tornado.httpserver import HTTPServer as TornadoHTTPServer
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import (
@@ -23,6 +26,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram.ext._utils.webhookhandler import TelegramHandler
 
 from .audit_engine import AuditEngine, AuditReport
 from .config import Settings
@@ -30,6 +34,7 @@ from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
 from .pdf_processor import PdfOcrEngine
 from .security import AccessController, sanitize_pdf_filename, secure_delete_file
 from .vector_store import KnowledgeBaseStore
+from .web_portal import build_web_handlers
 
 ACCESS_DENIED_MSG = (
     "⛔ <b>Access Denied.</b>\n"
@@ -618,6 +623,61 @@ class AuditTelegramBot:
             await self._send_export(update, "xlsx")
 
 
+async def _run_unified_webhook_server(
+    app: Application,
+    settings: Settings,
+    store: KnowledgeBaseStore,
+    logger: logging.Logger,
+) -> None:
+    """Run Telegram webhook alongside /health and the Browser-Side OCR Portal on one port."""
+    secret_tok = hashlib.sha256(settings.telegram_bot_token.encode("utf-8")).hexdigest()[:32]
+    full_webhook_url = f"{settings.webhook_url}/webhook"
+
+    await app.initialize()
+    await app.start()
+    await app.bot.set_webhook(
+        url=full_webhook_url,
+        secret_token=secret_tok,
+        allowed_updates=Update.ALL_TYPES,
+    )
+
+    handlers = [
+        (
+            r"/webhook/?",
+            TelegramHandler,
+            {
+                "bot": app.bot,
+                "update_queue": app.update_queue,
+                "secret_token": secret_tok,
+            },
+        ),
+        *build_web_handlers(settings, store, logger),
+    ]
+    tornado_app = tornado.web.Application(handlers)
+    http_server = TornadoHTTPServer(tornado_app, max_buffer_size=50 * 1024 * 1024)
+    http_server.listen(settings.port, address="0.0.0.0")
+
+    logger.info("Running in WEBHOOK + PORTAL mode on 0.0.0.0:%d -> %s", settings.port, full_webhook_url)
+    logger.info("Admin Browser-OCR Uploader available at %s/admin-upload", settings.webhook_url)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    try:
+        await stop_event.wait()
+    finally:
+        logger.info("Shutting down webhook & portal server...")
+        http_server.stop()
+        await http_server.close_all_connections()
+        await app.stop()
+        await app.shutdown()
+
+
 def run_telegram_bot(
     settings: Settings,
     store: KnowledgeBaseStore,
@@ -625,7 +685,7 @@ def run_telegram_bot(
     logger: logging.Logger,
     ocr_engine: PdfOcrEngine | None = None,
 ) -> None:
-    """Build and run the Telegram bot via Render Webhook or local Long Polling."""
+    """Build and run the Telegram bot via Render Webhook (+ Web Portal) or local Long Polling."""
     errors = settings.validate_for_bot()
     if errors:
         raise RuntimeError("Configuration errors:\n- " + "\n- ".join(errors))
@@ -671,17 +731,7 @@ def run_telegram_bot(
     )
 
     if settings.webhook_url:
-        secret_tok = hashlib.sha256(settings.telegram_bot_token.encode("utf-8")).hexdigest()[:32]
-        full_webhook_url = f"{settings.webhook_url}/webhook"
-        logger.info("Running in WEBHOOK mode on 0.0.0.0:%d -> %s", settings.port, full_webhook_url)
-        app.run_webhook(
-            listen="0.0.0.0",
-            port=settings.port,
-            url_path="webhook",
-            webhook_url=full_webhook_url,
-            secret_token=secret_tok,
-            allowed_updates=Update.ALL_TYPES,
-        )
+        asyncio.run(_run_unified_webhook_server(app, settings, store, logger))
     else:
         _start_health_server(settings.health_port, logger)
         logger.info("Running in POLLING mode")

@@ -431,3 +431,84 @@ def test_supabase_rest_backend_and_admin_alias(tmp_path: Path, monkeypatch) -> N
     assert store.delete_document(pdfs[0].name) is True
     assert store.list_documents() == []
 
+
+def test_web_portal_browser_ocr_ingest_and_passcode_auth(tmp_path: Path) -> None:
+    import tornado.testing
+    import tornado.web
+    from src.web_portal import build_web_handlers
+
+    logger = setup_logging(tmp_path / "portal.log")
+    settings = Settings(
+        telegram_bot_token="test-token",
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        admin_upload_passcode="BankAuditSecret2026",
+        db_path=tmp_path / "portal_kb.db",
+        log_file=tmp_path / "portal.log",
+    )
+    store = KnowledgeBaseStore(db_path=settings.db_path, embedding_client=EmbeddingClient())
+    app = tornado.web.Application(build_web_handlers(settings, store, logger))
+
+    async def _run_portal_checks() -> None:
+        server = app.listen(0, address="127.0.0.1")
+        port = list(server._sockets.values())[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        try:
+            async with httpx.AsyncClient(base_url=base) as client:
+                r_health = await client.get("/health")
+                assert r_health.status_code == 200
+                assert r_health.text == "OK"
+
+                r_page = await client.get("/admin-upload")
+                assert r_page.status_code == 200
+                assert "Browser-Side OCR" in r_page.text
+
+                # Reject missing/wrong passcode
+                r_unauth = await client.get("/api/docs", headers={"X-Admin-Passcode": "wrong"})
+                assert r_unauth.status_code == 401
+
+                # Ingest browser-extracted pages
+                payload = {
+                    "filename": "Staff_Credit_Guideline.pdf",
+                    "doc_title": "Staff Credit Facility Allocation Guideline",
+                    "pages": [
+                        {
+                            "page_number": 1,
+                            "text": "Section 3.1: Staff Eligibility\nPermanent employees with 2 years of service are eligible for staff housing loan facilities up to 5x annual gross salary.",
+                            "ocr_used": True,
+                        }
+                    ],
+                }
+                r_ing = await client.post(
+                    "/api/ingest-pages",
+                    headers={"X-Admin-Passcode": "BankAuditSecret2026"},
+                    json=payload,
+                )
+                assert r_ing.status_code == 200
+                body = r_ing.json()
+                assert body["ok"] is True
+                assert body["ocr_pages"] == 1
+                assert body["chunk_count"] >= 1
+
+                # Verify searchable
+                hits = store.search("staff housing loan 5x annual gross salary", top_k=3)
+                assert hits
+                assert "Section 3.1" in hits[0].section_heading
+                assert hits[0].page_number == 1
+
+                # Verify list + delete
+                r_list = await client.get("/api/docs", headers={"X-Admin-Passcode": "BankAuditSecret2026"})
+                assert len(r_list.json()["documents"]) == 1
+
+                r_del = await client.delete(
+                    "/api/docs",
+                    params={"filename": "Staff_Credit_Guideline.pdf"},
+                    headers={"X-Admin-Passcode": "BankAuditSecret2026"},
+                )
+                assert r_del.json()["deleted"] is True
+        finally:
+            server.stop()
+
+    asyncio.run(_run_portal_checks())
+
+

@@ -1,25 +1,50 @@
-"""CLI tool to ingest, update, rebuild, list, and test-search banking PDFs (including scanned PDFs)."""
+"""CLI tool for single- or multi-core parallel ingestion of banking PDFs (including scanned OCR)."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import Settings
 from src.embeddings import EmbeddingClient
-from src.pdf_processor import PdfOcrEngine
+from src.pdf_processor import PdfOcrEngine, ProcessedPdf, compute_file_hash, process_pdf
 from src.security import ChunkEncryptor, setup_logging
 from src.vector_store import KnowledgeBaseStore
 
 
+def _worker_parse_pdf(task: tuple[Path, int, int, str, int, str, str, str]) -> ProcessedPdf:
+    pdf_path, chunk_size, overlap, ocr_prov, ocr_dpi, ocr_lang, gem_key, gem_model = task
+    ocr = PdfOcrEngine(
+        provider=ocr_prov,
+        dpi=ocr_dpi,
+        language=ocr_lang,
+        gemini_api_key=gem_key,
+        gemini_model=gem_model,
+    )
+    return process_pdf(
+        pdf_path,
+        chunk_size_chars=chunk_size,
+        chunk_overlap_chars=overlap,
+        ocr_engine=ocr,
+    )
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Bank Audit Knowledge Base Ingestion CLI")
+    parser = argparse.ArgumentParser(description="Bank Audit Knowledge Base Multi-Core Ingestion CLI")
     parser.add_argument("--rebuild", action="store_true", help="Drop existing index and re-index all PDFs.")
     parser.add_argument("--list", action="store_true", help="List all currently indexed PDF documents.")
     parser.add_argument("--search", type=str, default="", help="Run a test retrieval query against the index.")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=min(4, os.cpu_count() or 1),
+        help="Number of parallel CPU workers for scanned PDF OCR (default: up to 4).",
+    )
     args = parser.parse_args()
 
     settings = Settings.from_env()
@@ -77,21 +102,70 @@ def main() -> int:
     print(f"Chunk encryption: {'ENABLED' if encryptor.enabled else 'disabled'}")
     print(f"Scanning folder:  {settings.knowledge_base_dir}")
 
-    report = store.sync_directory(
-        settings.knowledge_base_dir,
-        chunk_size_chars=settings.chunk_size_chars,
-        chunk_overlap_chars=settings.chunk_overlap_chars,
-        rebuild=args.rebuild,
-        ocr_engine=ocr_engine,
-    )
-    print(f"Added:     {report.added}")
-    print(f"Updated:   {report.updated}")
-    print(f"Skipped:   {report.skipped}")
-    print(f"Removed:   {report.removed}")
-    if report.warnings:
-        print("Warnings:")
-        for w in report.warnings:
-            print(f"  ! {w}")
+    if args.workers <= 1:
+        report = store.sync_directory(
+            settings.knowledge_base_dir,
+            chunk_size_chars=settings.chunk_size_chars,
+            chunk_overlap_chars=settings.chunk_overlap_chars,
+            rebuild=args.rebuild,
+            ocr_engine=ocr_engine,
+        )
+        print(f"Added: {report.added} | Updated: {report.updated} | Skipped: {report.skipped} | Removed: {report.removed}")
+        return 0
+
+    # Multi-core parallel OCR & parsing
+    settings.knowledge_base_dir.mkdir(parents=True, exist_ok=True)
+    pdf_files = sorted(settings.knowledge_base_dir.glob("*.pdf"), key=lambda p: p.name.lower())
+    if args.rebuild:
+        store.clear_all()
+
+    existing = {d.filename: d for d in store.list_documents()}
+    disk_names = {p.name for p in pdf_files}
+    removed = []
+    for name, rec in existing.items():
+        if rec.source_type == "folder" and name not in disk_names:
+            if store.delete_document(name):
+                removed.append(name)
+
+    to_process = []
+    skipped = []
+    for p in pdf_files:
+        fhash = compute_file_hash(p)
+        if not args.rebuild and p.name in existing and existing[p.name].file_hash == fhash:
+            skipped.append(p.name)
+        else:
+            to_process.append(p)
+
+    print(f"Pending PDFs: {len(to_process)} | Skipped unchanged: {len(skipped)} | Workers: {args.workers}")
+    added, updated = [], []
+    if to_process:
+        tasks = [
+            (
+                p,
+                settings.chunk_size_chars,
+                settings.chunk_overlap_chars,
+                settings.ocr_provider,
+                settings.ocr_dpi,
+                settings.ocr_language,
+                settings.gemini_api_key,
+                settings.gemini_chat_model,
+            )
+            for p in to_process
+        ]
+        with ProcessPoolExecutor(max_workers=min(args.workers, len(tasks))) as pool:
+            futures = {pool.submit(_worker_parse_pdf, t): t[0] for t in tasks}
+            for fut in as_completed(futures):
+                pdf_path = futures[fut]
+                parsed = fut.result()
+                is_upd = pdf_path.name in existing
+                store.ingest_processed_pdf(parsed, source_type="folder")
+                (updated if is_upd else added).append(pdf_path.name)
+                print(
+                    f"  [OK] {parsed.filename}: pages={parsed.total_pages}, "
+                    f"chunks={len(parsed.chunks)}, ocr_pages={len(parsed.ocr_pages)}"
+                )
+
+    print(f"Summary -> Added: {len(added)} | Updated: {len(updated)} | Skipped: {len(skipped)} | Removed: {len(removed)}")
     return 0
 
 
