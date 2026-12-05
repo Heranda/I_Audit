@@ -195,9 +195,11 @@ _EDITION_OR_NUMBER_RE = re.compile(
 
 
 def _strip_ocr_edge_noise(line: str) -> str:
-    # Strip stray OCR border/logo symbols at the start/end of a line
+    # Strip stray OCR border/logo symbols or isolated single-char OCR artifacts (e.g. "i Fund...") at line start/end
     cleaned = re.sub(r"^[\|\[\]\{\}\\/“”\"'`~*·•\-_=+£$€0-9\s]{1,8}(?=[A-Za-z])", "", line).strip()
-    cleaned = re.sub(r"\s*[\|\[\]\{\}\\/~*·•_£$€]+$", "", cleaned).strip()
+    cleaned = re.sub(r"^(?:[iljILJ]|[a-z])\s+(?=[A-Z][a-z]{2,})", "", cleaned).strip()
+    cleaned = re.sub(r"\s*[\|\[\]\{\}\\/~*·•_£$€:;\-]+$", "", cleaned).strip()
+    cleaned = re.sub(r"\s*-\s*:\s*", " - ", cleaned)
     return re.sub(r"\s+", " ", cleaned)
 
 

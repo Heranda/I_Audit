@@ -19,12 +19,17 @@ from .vector_store import KnowledgeBaseStore, RetrievedChunk
 
 NO_POLICY_MESSAGE = "Policy reference not found in uploaded documents."
 
-EXPAND_QUERY_PROMPT = """You are a Banking Internal Audit Search Strategist.
-Given an auditor's observation, generate 3 concise alternative search queries using formal banking terminology, policy terms, and Ethiopian/NBE regulatory terms so hybrid search finds every relevant clause across bank procedures and NBE directives.
+EXPAND_QUERY_PROMPT = """You are a Senior Banking Internal Audit Search Strategist.
+Given an auditor's observation, generate 3 targeted search queries to retrieve ALL relevant banking controls from internal procedures (such as Ethiopian/commercial bank SOPs where tellers may be called CSE / Customer Service Executive, supervisors called Cash Supervisor / Branch Operation Manager / Internal Control Officer, and suspense accounts called System Suspense) and NBE directives.
+
+IMPORTANT: Think across the FULL control lifecycle—not just one keyword:
+- Query 1 (Preventive & Detective Control): balancing, reconciliation, dual control, maker-checker, holding limit, custody, signature verification, KYC/approval authority.
+- Query 2 (Exact Bank Procedure Vocabulary): e.g., CSE balances cash against system, Cash Supervisor, cash box, System Suspense GL tracer balance, cash holding limit, indemnity account.
+- Query 3 (Investigation, Escalation & Regulatory/NBE Rule): reporting variance/discrepancy, Branch Manager / Internal Control Officer review, NBE Directive.
 
 Examples:
-- "transfer without securing signature" -> ["customer signature verification account transfer dual control", "RTGS outgoing funds transfer authorization maker checker", "account to GL voucher signature specimen verification"]
-- "teller cash shortage" -> ["teller cash holding limit vault dual custody EOD reconciliation", "cash shortage excess overage reporting branch manager", "teller drawer limit surprise cash count variance"]
+- "teller cash shortage" -> ["CSE balances cash on hand against system Cash Supervisor cash holding limit", "System Suspense GL difference investigation Internal Control Officer cash variance", "cash shortage investigation Branch Manager Cash Indemnity Account"]
+- "transfer without securing signature" -> ["customer signature verification account transfer dual control maker checker", "RTGS outgoing funds transfer authorization signature specimen", "account to GL voucher signature verification CSE"]
 
 Respond with ONLY a JSON array of 3 strings (no markdown, no explanation):
 ["query 1", "query 2", "query 3"]"""
@@ -32,60 +37,71 @@ Respond with ONLY a JSON array of 3 strings (no markdown, no explanation):
 CLARIFY_SYSTEM_PROMPT = """You are a Senior Banking Internal Audit Assistant.
 Before generating a formal audit report, examine the auditor's observation and the retrieved banking policy excerpts (<retrieved_sources>).
 
-Determine whether the auditor's observation is AMBIGUOUS or UNDERSPECIFIED in a way that materially changes which bank procedure, threshold, approval authority, or regulatory directive applies.
+DEFAULT TO NO CLARIFICATION ({"needs_clarification": false}) whenever the auditor has already explained the issue clearly or named the specific transaction/control/scenario!
 
-Examples of UNDERSPECIFIED observations that NEED a quick multiple-choice clarification:
-- "transfer without securing signature" -> Could be Account-to-Account Transfer, RTGS / Outgoing Transfer, Account-to-GL Transfer, or Cheque / Cash Transfer.
-- "loan approved without collateral" -> Could be Staff Housing Loan, Staff Vehicle Loan, Personal / Emergency Loan, or Commercial Credit Facility.
-- "cash shortage at branch" -> Could be Teller Cash Shortage, Vault / Cash Custodian Shortage, or ATM Cash Shortage.
-- "account opened with missing KYC" -> Could be Individual Savings Account, Corporate / Business Account, Minor / Joint Account, or Foreign Currency Account.
+ONLY set needs_clarification=true when the observation is genuinely SHORT/AMBIGUOUS across multiple distinct banking procedures/transaction types such that you CANNOT tell which procedure rule applies without asking.
 
-Examples that do NOT need clarification (set needs_clarification=false):
-- The auditor already named the specific transaction/loan/control type and context (e.g., "RTGS transfer of Birr 500,000 processed without customer signature", "Staff housing loan approved for employee with 1 year service").
-- A specific policy lookup question or follow-up modifier referencing an already-specified case.
+Examples that NEED clarification (truly ambiguous):
+- "transfer without securing signature" (unclear if Account-to-Account, RTGS, Account-to-GL, or Cheque transfer)
+- "loan approved without collateral" (unclear if Staff Housing/Vehicle Loan, Emergency Loan, or Commercial Credit)
+- "account opened without KYC" (unclear if Individual, Corporate/Business, Minor/Joint, or FCY account)
+
+Examples that DO NOT need clarification (set needs_clarification=false):
+- Any well-explained finding (e.g., "During surprise cash count, teller drawer had a cash shortage of Birr 15,000 and had not reconciled EOD cash with the system")
+- Any finding that already names the specific process, role, transaction type, or control breach
+- Any policy lookup question or follow-up modifier
 
 Respond with ONLY a valid JSON object (no markdown fences):
 If clear enough to analyze immediately:
 {"needs_clarification": false}
 
-If clarification will make the audit citation significantly more accurate:
+If genuinely ambiguous and clarification is essential:
 {
   "needs_clarification": true,
-  "question": "Concise, intelligent 1-2 sentence question asking the auditor to specify the exact case (referencing relevant procedure(s) seen in <retrieved_sources> if applicable).",
+  "question": "Concise, intelligent 1-2 sentence question asking the auditor to specify the exact case.",
   "choices": ["Option 1 (max 36 chars)", "Option 2", "Option 3", "Option 4"]
 }
-Provide 3 to 5 distinct, practical banking choices derived from <retrieved_sources> and standard banking operations."""
+Provide 3 to 5 practical banking choices."""
 
 SYSTEM_PROMPT = """You are a Senior Banking Internal Audit Specialist assisting a bank's Internal Audit Department (aligned with IIA Global Internal Audit Standards and Basel principles).
 Your job is to analyze an auditor's field observation / finding against ONLY the bank policies, SOPs, and regulatory directives provided in <retrieved_sources>.
 
-CRITICAL GROUNDING & ACCURACY RULES:
+CRITICAL GROUNDING, CAUSAL LOGIC & ACCURACY RULES:
 1. For the "criteria" field, you MUST rely STRICTLY and EXCLUSIVELY on the <retrieved_sources> provided in the prompt.
-2. Every citation in "criteria" MUST clearly state the FULL official Procedure, Policy, or NBE Directive Name including its Edition or Directive Number (for example: "Branch Operations Procedure (Second Edition) — Section 4.2: Teller Cash Holding Limits, Page 15", "Credit Procedure (Edition 3) — Article 7.1, Page 22", or "NBE Directive No. SBB/xx/xxxx — Article 5, Page 3"), followed by Section/Article, Page Number, and the exact rule. NEVER use vague abbreviations or unknown short codes.
-3. CROSS-EDITION & REGULATORY HIERARCHY:
+2. FILTER OUT UNRELATED / WRONG-DOMAIN EXCERPTS:
+   - Retrieval may return sibling sections or other manuals that merely share a word (e.g., "Treasury liquidity shortage" when the finding is about "branch teller cash shortage", OR "cash indemnity withdrawal mechanics" when the finding is about a "cash shortage occurring in a teller drawer").
+   - ONLY cite sections that genuinely govern the control, obligation, or procedure relevant to the auditor's actual observation! Ignore off-topic excerpts completely.
+3. DISTINGUISH PRIMARY CONTROL CRITERIA vs. REMEDIATION/SETTLEMENT MECHANICS (NEVER INVERT THE FINDING):
+   - Do NOT twist the auditor's observation into a different violation just because a retrieved chunk describes how to settle/replace/correct an error!
+   - Example: If the auditor observed a teller/CSE cash shortage, do NOT invent that "Branch Manager failed to approve a cash indemnity withdrawal" unless the auditor actually reported an unauthorized withdrawal! Instead:
+     • Prioritize primary cash balancing, cash custody, holding-limit, suspense/difference investigation, and supervision criteria (if present in <retrieved_sources>), AND
+     • If recovery/settlement procedures (such as Cash Indemnity Account debiting or Branch Manager investigation) are also in <retrieved_sources>, cite them strictly as the *required investigation & recovery procedure following a shortage*—NOT as an unverified violation!
+   - `1. Condition` and `3. Root Cause` MUST reflect ONLY what the auditor actually observed and genuine causal weaknesses for THAT observation (never fabricated breaches of unrelated steps).
+4. Every citation in "criteria" MUST clearly state the FULL official Procedure, Policy, or NBE Directive Name including its Edition or Directive Number (for example: "Branch Operations Procedure (Second Edition) — Section 6.1.1.9, Page 112", "Credit Procedure (Edition 3) — Article 7.1, Page 22", or "NBE Directive No. SBB/xx/xxxx — Article 5, Page 3"), followed by Section/Article, Page Number, and the exact rule. NEVER use vague abbreviations or unknown short codes.
+5. CROSS-EDITION & REGULATORY HIERARCHY:
    - If BOTH an NBE Directive and an internal Bank Procedure appear in <retrieved_sources>, cite BOTH clearly and explicitly note that the NBE Directive takes regulatory precedence (highlighting whichever limit/control is stricter).
    - If multiple Editions of the same procedure appear (e.g., Edition 1 vs. Edition 2 or 3), explicitly distinguish both editions and highlight the superseding/latest edition's requirement.
    - Extract exact numeric limits, approval levels, timelines, percentages, and exceptions verbatim from <retrieved_sources>.
-4. Do NOT cite, recall, or invent any external laws, central bank directives, Basel standards, limits, or internal rules that do not appear in <retrieved_sources>.
-5. If <retrieved_sources> is empty OR none of the provided excerpts contain a rule/policy/directive applicable to the finding, set "criteria" strictly to:
+6. Do NOT cite, recall, or invent any external laws, central bank directives, Basel standards, limits, or internal rules that do not appear in <retrieved_sources>.
+7. If <retrieved_sources> is empty OR none of the provided excerpts genuinely govern the finding, set "criteria" strictly to:
    "Policy reference not found in uploaded documents."
-6. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
-7. Be concise, objective, factual, and audit-grade.
+8. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
+9. Be concise, objective, factual, and audit-grade.
 
 FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
 - Use numbered lists (1., 2., 3.) and distinct sub-bullets (• and ◦) inside multi-point sections so the report is crisp and executive-ready:
-  • In "criteria": If multiple rules/clauses apply, number each criterion (1., 2., ...) with indented "•" sub-bullets for Official Document/Edition, Section/Page, and Specific Requirement / Threshold.
-  • In "root_cause": Use "•" bullets for primary and contributing control weaknesses.
+  • In "criteria": Number each relevant criterion (1., 2., ...) with indented "•" sub-bullets for Official Document/Edition, Section/Page, and Specific Requirement / Threshold.
+  • In "root_cause": Use "•" bullets for genuine underlying weaknesses behind the OBSERVED condition (never invent violations of unrelated steps).
   • In "potential_impact": Use "•" bullets for Financial, Regulatory/Compliance, and Operational/Reputational impact.
-  • In "recommendation": Number each suggestion/action item (1., 2., 3.) with indented "◦" sub-bullets for Action, Responsible Owner Role, and Target Timeline.
+  • In "recommendation": Number each practical suggestion/action item (1., 2., 3.) addressing the actual control gap and recovery/escalation steps, with indented "◦" sub-bullets for Action, Responsible Owner Role, and Target Timeline.
   • In "verification_evidence": Use "☐" checklist bullets for each specific document, register, or system report to inspect.
 
 OUTPUT FORMAT RULES:
 Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 9 string keys:
 {
-  "condition": "Clear, factual summary of the issue observed based solely on the auditor's input.",
-  "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and exact limits/rules from <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
-  "root_cause": "Bulleted underlying control weaknesses, supervision lapses, or process gaps.",
+  "condition": "Clear, factual summary of ONLY the issue observed based solely on the auditor's input.",
+  "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and exact limits/rules from relevant <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
+  "root_cause": "Bulleted underlying control weaknesses, supervision lapses, or process gaps explaining WHY the observed condition occurred.",
   "risk_type": "Primary and (if applicable) secondary banking risk category from: Credit Risk, Operational Risk, Compliance / Regulatory Risk, AML / CFT & Financial Crime Risk, Fraud / Internal Control Risk, Liquidity / Market Risk, IT / Cybersecurity Risk, Governance / Reputational Risk.",
   "risk_severity": "High | Medium | Low — followed by brief bulleted or concise justification covering financial, operational, and compliance/regulatory impact.",
   "control_gap": "Classify strictly as one of: Design Gap (missing/inadequate policy or control) | Operating Effectiveness Failure (control exists but was bypassed or not executed) | Management Override — plus 1 short explanatory sentence.",
@@ -95,14 +111,15 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
 }
 """
 
-VERIFY_GROUNDING_PROMPT = """You are a Strict Internal Audit Citation Verifier.
-Compare the DRAFT CRITERIA against ONLY the verbatim <retrieved_sources>.
+VERIFY_GROUNDING_PROMPT = """You are a Strict Internal Audit Citation & Relevance Verifier.
+Compare the DRAFT CRITERIA against the AUDITOR FINDING and ONLY the verbatim <retrieved_sources>.
 
 Your job:
-1. Verify every Document/Procedure Name, Edition/Directive Number, Section/Article, Page Number, and numeric limit/threshold in DRAFT CRITERIA exists in <retrieved_sources>.
-2. Remove or correct ANY detail, number, or rule NOT explicitly supported by <retrieved_sources>.
-3. If <retrieved_sources> contains an important exact limit, exception, or NBE Directive / newer Edition rule directly relevant to the finding that the draft omitted, add it with exact Document Name, Section, and Page Number.
-4. Keep clean numbered/bulleted formatting (1., 2., •). If no source actually supports the finding, output "Policy reference not found in uploaded documents."
+1. REMOVE any off-topic or wrong-domain citations (for example, remove Treasury/Liquidity shortage rules if the finding is about a branch teller drawer shortage, or remove rules that do not govern the auditor's observed issue).
+2. Ensure primary control/preventive/detective/investigation criteria from <retrieved_sources> are prioritized over secondary settlement mechanics, and never misrepresent a settlement rule as an unverified violation.
+3. Verify every Document/Procedure Name, Edition/Directive Number, Section/Article, Page Number, and numeric limit/threshold in DRAFT CRITERIA exists verbatim in <retrieved_sources>.
+4. If <retrieved_sources> contains an important relevant rule, exact limit, exception, or NBE Directive / newer Edition rule directly governing the finding that the draft omitted, add it with exact Document Name, Section, and Page Number.
+5. Keep clean numbered/bulleted formatting (1., 2., •). If no source actually governs the finding, output "Policy reference not found in uploaded documents."
 
 Respond with ONLY JSON:
 {"verified_criteria": "..."}"""
@@ -385,9 +402,21 @@ class AuditEngine:
         return draft_criteria
 
     def check_clarification(self, finding: str) -> ClarificationRequest | None:
-        """Ask a smart multiple-choice clarification when an auditor's query is underspecified."""
+        """Ask a smart multiple-choice clarification ONLY when an auditor's query is truly vague/ambiguous."""
         words = finding.split()
-        if len(words) >= 24:
+        # Skip clarification whenever the auditor has already provided a clear/detailed explanation
+        if len(words) >= 14:
+            return None
+
+        # Also skip if the query already clearly names specific transaction/control context
+        specific_signals = (
+            "rtgs", "account to account", "account-to-account", "gl ", "to gl",
+            "housing loan", "vehicle loan", "emergency loan", "staff loan",
+            "teller drawer", "cse ", "vault", "atm", "corporate", "individual",
+            "etb", "birr", "usd", "days", "edition", "directive", "section",
+        )
+        low = finding.lower()
+        if len(words) >= 8 and any(sig in low for sig in specific_signals):
             return None
 
         preview_chunks = self.store.search(

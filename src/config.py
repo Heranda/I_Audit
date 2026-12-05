@@ -83,10 +83,10 @@ class Settings:
     ocr_language: str = "eng"
 
     # Retrieval & chunking
-    top_k_chunks: int = 6
+    top_k_chunks: int = 10
     chunk_size_chars: int = 1000
     chunk_overlap_chars: int = 150
-    min_relevance_score: float = 0.05
+    min_relevance_score: float = 0.04
 
     # Storage & Deployment
     knowledge_base_dir: Path = BASE_DIR / "knowledge_base"

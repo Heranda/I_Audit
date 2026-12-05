@@ -722,7 +722,7 @@ def test_power_upgrades_cache_multi_search_verification_and_memo(tmp_path: Path)
         def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
             if "Search Strategist" in system_prompt:
                 return json.dumps(["teller cash holding limit EOD vault", "dual custody drawer overnight"])
-            if "Strict Internal Audit Citation Verifier" in system_prompt:
+            if "Strict Internal Audit Citation" in system_prompt:
                 return json.dumps(
                     {
                         "verified_criteria": (
@@ -947,6 +947,23 @@ def test_multi_finding_batch_working_paper_and_row_tracker(tmp_path: Path) -> No
         assert 1001 not in bot._audit_baskets
 
     asyncio.run(_run_batch())
+
+    # Verify well-explained findings skip clarification automatically
+    from src.llm_client import LLMProvider
+    from src.pdf_processor import _strip_ocr_edge_noise
+    assert _strip_ocr_edge_noise("i Fund Management Procedure") == "Fund Management Procedure"
+    assert _strip_ocr_edge_noise("Liquidity Management Procedure Manual - : Version - 2 :") == "Liquidity Management Procedure Manual - Version - 2"
+
+    class _NeverAskMockLLM(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            raise AssertionError("LLM clarification should not be called for clear detailed findings")
+
+    skip_engine = AuditEngine(store=store, llm=_NeverAskMockLLM(), top_k=6, min_relevance_score=0.01)
+    assert skip_engine.check_clarification(
+        "During surprise cash count, teller drawer had a cash shortage of Birr 15,000 and had not balanced EOD cash"
+    ) is None
+    assert skip_engine.check_clarification("RTGS transfer processed without customer signature") is None
+
 
 
 
