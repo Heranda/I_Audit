@@ -943,7 +943,10 @@ class KnowledgeBaseStore:
                 }
 
             if self.is_supabase:
-                for row, vec in zip(batch, vecs):
+                from concurrent.futures import ThreadPoolExecutor
+
+                def _patch_one(item: tuple[dict[str, Any], np.ndarray]) -> None:
+                    row, vec = item
                     emb_b64 = base64.b64encode(vec.tobytes()).decode("ascii")
                     self._sb_request(
                         "PATCH",
@@ -951,6 +954,9 @@ class KnowledgeBaseStore:
                         params={"chunk_id": f"eq.{row['chunk_id']}"},
                         json_body={"embedding_b64": emb_b64},
                     )
+
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    list(pool.map(_patch_one, zip(batch, vecs)))
             else:
                 p1, p2 = self._ph(), self._ph()
                 with self._connect() as conn:

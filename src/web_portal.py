@@ -233,7 +233,7 @@ class BackfillVectorsHandler(tornado.web.RequestHandler):
     async def post(self) -> None:
         if not _check_passcode(self, self.app_settings.admin_upload_passcode):
             return
-        res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 2000)
+        res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 640)
         self.logger.info("WEB_PORTAL | BACKFILL_VECTORS | %s", res)
         self.finish(json.dumps(res))
 
