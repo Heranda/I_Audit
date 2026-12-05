@@ -21,8 +21,8 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 
 from .embeddings import EmbeddingClient
-from .pdf_processor import PdfOcrEngine, ProcessedPdf, compute_file_hash, process_pdf
-from .security import ChunkEncryptor
+from .pdf_processor import PdfOcrEngine, ProcessedPdf, compute_file_hash, process_document, process_pdf
+from .security import SUPPORTED_DOC_EXTENSIONS, ChunkEncryptor
 
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
@@ -551,8 +551,8 @@ class KnowledgeBaseStore:
         display_filename: str | None = None,
         progress_callback: Any = None,
     ) -> ProcessedPdf:
-        """Parse (with OCR if scanned) and index a single PDF file immediately."""
-        parsed = process_pdf(
+        """Parse (with OCR if scanned PDF, or Word/Excel/CSV/Text) and index a single file immediately."""
+        parsed = process_document(
             pdf_path,
             chunk_size_chars=chunk_size_chars,
             chunk_overlap_chars=chunk_overlap_chars,
@@ -571,9 +571,16 @@ class KnowledgeBaseStore:
         rebuild: bool = False,
         ocr_engine: PdfOcrEngine | None = None,
     ) -> SyncReport:
-        """Incrementally sync folder-based PDFs while preserving confidential Telegram-uploaded docs."""
+        """Incrementally sync folder-based documents (PDF, Word, Excel, CSV, Text) while preserving uploaded docs."""
         kb_dir.mkdir(parents=True, exist_ok=True)
-        pdf_files = sorted(kb_dir.glob("*.pdf"), key=lambda p: p.name.lower())
+        pdf_files = sorted(
+            [
+                p
+                for p in kb_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in SUPPORTED_DOC_EXTENSIONS
+            ],
+            key=lambda p: p.name.lower(),
+        )
         disk_names = {p.name for p in pdf_files}
 
         report = SyncReport(added=[], updated=[], skipped=[], removed=[], warnings=[])

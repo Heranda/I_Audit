@@ -1433,6 +1433,69 @@ def test_admin_only_upload_library_and_dynamic_user_admin_management(tmp_path: P
     asyncio.run(_run())
 
 
+def test_multiformat_docx_xlsx_csv_extraction_and_chart_of_accounts_search(tmp_path: Path) -> None:
+    from docx import Document
+    from openpyxl import Workbook
+    from src.pdf_processor import process_document
+    from src.security import sanitize_doc_filename
+
+    assert sanitize_doc_filename("Chart_of_Accounts.xlsx") == "Chart_of_Accounts.xlsx"
+    assert sanitize_doc_filename("Updated_Branch_SOP.docx") == "Updated_Branch_SOP.docx"
+    assert sanitize_doc_filename("Suspense_Mapping.csv") == "Suspense_Mapping.csv"
+
+    kb_dir = tmp_path / "multi_kb"
+    kb_dir.mkdir()
+
+    # 1. Word (.docx) updated procedure with heading + limit table
+    docx_path = kb_dir / "Updated_Cash_Procedure.docx"
+    wdoc = Document()
+    wdoc.add_heading("Updated Cash Holding Procedure 2026", level=1)
+    wdoc.add_paragraph("Section 4.2: Grade A branches must not hold more than ETB 500,000 overnight.")
+    tbl = wdoc.add_table(rows=2, cols=3)
+    tbl.rows[0].cells[0].text = "Branch Grade"
+    tbl.rows[0].cells[1].text = "Overnight Cash Limit"
+    tbl.rows[0].cells[2].text = "Custody Rule"
+    tbl.rows[1].cells[0].text = "Grade A"
+    tbl.rows[1].cells[1].text = "ETB 500,000"
+    tbl.rows[1].cells[2].text = "Dual Vault Key"
+    wdoc.save(docx_path)
+
+    # 2. Excel (.xlsx) Chart of Accounts
+    xlsx_path = kb_dir / "Chart_of_Accounts.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Chart of Accounts"
+    ws.append(["GL Code", "Account Title", "Category", "Normal Balance"])
+    ws.append(["1045201", "System Suspense Account", "Asset", "Dr"])
+    ws.append(["2081005", "Unclaimed Teller Overage", "Liability", "Cr"])
+    wb.save(xlsx_path)
+
+    # 3. CSV (.csv) Suspense Aging Rules
+    csv_path = kb_dir / "Suspense_Aging_Matrix.csv"
+    csv_path.write_text(
+        "GL Code,Aging Threshold,Escalation Owner,Follow-Up Action\n"
+        "1045201,> 15 days,Branch Operations Manager,Clear or escalate to Finance\n",
+        encoding="utf-8",
+    )
+
+    parsed_docx = process_document(docx_path)
+    parsed_xlsx = process_document(xlsx_path)
+    parsed_csv = process_document(csv_path)
+    assert any("ETB 500,000" in c.content and "Dual Vault Key" in c.content for c in parsed_docx.chunks)
+    assert any("1045201" in c.content and "System Suspense Account" in c.content and "Columns:" in c.content for c in parsed_xlsx.chunks)
+    assert any("Branch Operations Manager" in c.content for c in parsed_csv.chunks)
+
+    store = KnowledgeBaseStore(db_path=tmp_path / "multi.db", embedding_client=EmbeddingClient())
+    rep = store.sync_directory(kb_dir)
+    assert set(rep.added) == {"Chart_of_Accounts.xlsx", "Suspense_Aging_Matrix.csv", "Updated_Cash_Procedure.docx"}
+
+    hits = store.search("1045201 System Suspense Account normal balance Dr", top_k=5)
+    assert any(h.filename == "Chart_of_Accounts.xlsx" for h in hits)
+    hits_sop = store.search("Grade A Dual Vault Key ETB 500,000", top_k=5)
+    assert any(h.filename == "Updated_Cash_Procedure.docx" for h in hits_sop)
+
+
+
 
 
 

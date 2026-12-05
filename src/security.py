@@ -248,6 +248,7 @@ class ChunkEncryptor:
 
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+SUPPORTED_DOC_EXTENSIONS = (".pdf", ".docx", ".xlsx", ".xlsm", ".csv", ".txt", ".md")
 
 
 def sanitize_pdf_filename(filename: str) -> str:
@@ -259,6 +260,21 @@ def sanitize_pdf_filename(filename: str) -> str:
     cleaned = cleaned.lstrip(".")
     if not cleaned.lower().endswith(".pdf"):
         cleaned = f"{cleaned}.pdf"
+    return cleaned[:150]
+
+
+def sanitize_doc_filename(filename: str) -> str:
+    """Sanitize uploaded policy/reference filename while preserving supported extensions."""
+    base = Path(filename).name.strip()
+    if not base:
+        base = "uploaded_document.pdf"
+    cleaned = _SAFE_FILENAME_RE.sub("_", base).lstrip(".")
+    lower = cleaned.lower()
+    if not any(lower.endswith(ext) for ext in SUPPORTED_DOC_EXTENSIONS):
+        if lower.endswith(".xls"):
+            cleaned = cleaned + "x"
+        else:
+            cleaned = f"{cleaned}.pdf"
     return cleaned[:150]
 
 

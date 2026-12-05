@@ -782,20 +782,20 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <!-- PANE 4: UPLOAD & LIBRARY (ADMIN ONLY) -->
       <section id="pane-library" class="admin-only hidden">
         <div id="uploaderCard" class="card card-accent">
-          <div class="card-title">🔒 Confidential Browser-Side OCR PDF &amp; Folder Uploader</div>
+          <div class="card-title">🔒 Confidential Browser-Side OCR &amp; Document Uploader</div>
           <div class="muted" style="margin-bottom:10px;">
-            Upload individual PDFs or an <b>entire folder with nested subfolders</b> (Policies, Procedures, Directives).
-            All OCR runs locally on your device — raw PDFs never leave your browser.
+            Upload individual files or an <b>entire folder with nested subfolders</b> (Policies, Procedures, Directives, Chart of Accounts).
+            Supports <b>PDF</b> (with OCR), <b>Word</b> (<code>.docx</code>), <b>Excel</b> (<code>.xlsx/.xls</code>), <b>CSV</b> (<code>.csv</code>), and <b>Text</b> (<code>.txt/.md</code>). Raw files stay in your browser.
           </div>
-          <input id="customTitle" type="text" placeholder="Official Procedure / NBE Directive Name (for single-file upload)" />
+          <input id="customTitle" type="text" placeholder="Official Procedure / Chart of Accounts Name (for single-file upload)" />
           <div class="grid-2" style="margin-top:9px;">
-            <button id="btnPickFiles" class="sm" type="button">📄 Select PDF File(s)</button>
+            <button id="btnPickFiles" class="sm" type="button">📄 Select File(s)</button>
             <button id="btnPickFolder" class="sm gold" type="button">📁 Upload Folder (Subfolders)</button>
           </div>
-          <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple style="display:none" />
-          <input id="folderInput" type="file" webkitdirectory directory multiple accept="application/pdf,.pdf" style="display:none" />
+          <input id="fileInput" type="file" accept=".pdf,.docx,.xlsx,.xls,.xlsm,.csv,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain" multiple style="display:none" />
+          <input id="folderInput" type="file" webkitdirectory directory multiple accept=".pdf,.docx,.xlsx,.xls,.xlsm,.csv,.txt,.md" style="display:none" />
           <div id="dropZone" class="drop">
-            <div style="font-weight:700;">📂 Or drag &amp; drop a whole folder or PDF files here</div>
+            <div style="font-weight:700;">📂 Or drag &amp; drop a whole folder or PDF / Word / Excel / CSV files here</div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">Tip: For large multi-folder uploads, Telegram Desktop or a PC browser (Chrome/Edge) works fastest.</div>
           </div>
           <div class="row" style="margin-top:9px;gap:12px;">
@@ -803,7 +803,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
               <input id="chkFolderTag" type="checkbox" checked /> Tag title with subfolder (e.g. [Procedures])
             </label>
             <label style="font-size:12px;color:var(--hint);display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input id="chkSkipIndexed" type="checkbox" checked /> Skip unchanged PDFs (SHA-256)
+              <input id="chkSkipIndexed" type="checkbox" checked /> Skip unchanged files (SHA-256)
             </label>
           </div>
           <div id="queueRow" class="row hidden" style="justify-content:space-between;margin-top:9px;">
@@ -875,6 +875,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script type="module">
   import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs";
   pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
@@ -1409,7 +1411,98 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     return lines.join("\n");
   }
 
-  async function processSinglePdf(entry, batchMode = false, idx = 1, queueTotal = 1) {
+  const SUPPORTED_EXTS = [".pdf", ".docx", ".xlsx", ".xls", ".xlsm", ".csv", ".txt", ".md"];
+  function isSupportedDocName(name) {
+    const lower = String(name || "").toLowerCase();
+    return SUPPORTED_EXTS.some(ext => lower.endsWith(ext));
+  }
+
+  function paginateBlocks(blocks, maxChars = 2400) {
+    const pages = [];
+    let buf = [];
+    let curLen = 0;
+    for (const raw of blocks) {
+      const b = String(raw || "").trim();
+      if (!b) continue;
+      if (buf.length && curLen + b.length + 2 > maxChars) {
+        pages.push(buf.join("\n\n"));
+        buf = [b];
+        curLen = b.length;
+      } else {
+        buf.push(b);
+        curLen += b.length + 2;
+      }
+    }
+    if (buf.length) pages.push(buf.join("\n\n"));
+    return pages.length ? pages : [""];
+  }
+
+  async function extractDocxPages(buf) {
+    if (!window.mammoth) throw new Error("Word (.docx) parser still loading — please retry in 2 seconds.");
+    const res = await window.mammoth.convertToHtml({ arrayBuffer: buf });
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(res.value || "", "text/html");
+    const blocks = [];
+    for (const el of Array.from(doc.body.children)) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "table") {
+        const rows = [];
+        for (const tr of Array.from(el.querySelectorAll("tr"))) {
+          const cells = Array.from(tr.querySelectorAll("th,td")).map(td => td.textContent.replace(/\s+/g, " ").trim());
+          if (cells.some(Boolean)) rows.push(cells.join(" | "));
+        }
+        if (rows.length) blocks.push(rows.join("\n"));
+      } else if (tag === "ul" || tag === "ol") {
+        const items = Array.from(el.querySelectorAll("li")).map(li => "• " + li.textContent.replace(/\s+/g, " ").trim());
+        if (items.length) blocks.push(items.join("\n"));
+      } else {
+        const txt = el.textContent.replace(/\s+/g, " ").trim();
+        if (txt) blocks.push(txt);
+      }
+    }
+    return paginateBlocks(blocks);
+  }
+
+  function extractSpreadsheetPages(buf, fileName) {
+    if (!window.XLSX) throw new Error("Excel/CSV parser still loading — please retry in 2 seconds.");
+    const wb = window.XLSX.read(new Uint8Array(buf), { type: "array" });
+    const allPages = [];
+    const rowsPerPage = 35;
+    for (const sheetName of wb.SheetNames) {
+      const ws = wb.Sheets[sheetName];
+      const rawRows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+      const nonEmpty = rawRows
+        .map(r => (Array.isArray(r) ? r.map(c => String(c ?? "").replace(/\s+/g, " ").trim()) : []))
+        .filter(r => r.some(Boolean));
+      if (!nonEmpty.length) continue;
+
+      const headerLine = nonEmpty[0].filter(Boolean).join(" | ") || nonEmpty[0].join(" | ");
+      const dataRows = nonEmpty.slice(1);
+      if (!dataRows.length) {
+        allPages.push(`Sheet: ${sheetName}\nColumns: ${headerLine}`);
+        continue;
+      }
+      for (let i = 0; i < dataRows.length; i += rowsPerPage) {
+        const batch = dataRows.slice(i, i + rowsPerPage);
+        const lines = [`Sheet: ${sheetName}`, `Columns: ${headerLine}`];
+        for (const r of batch) {
+          const trimmed = [...r];
+          while (trimmed.length && !trimmed[trimmed.length - 1]) trimmed.pop();
+          if (trimmed.length) lines.push(trimmed.join(" | "));
+        }
+        allPages.push(lines.join("\n"));
+      }
+    }
+    return allPages.length ? allPages : [""];
+  }
+
+  function extractTextPages(buf) {
+    const txt = new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(buf));
+    const blocks = txt.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+    return paginateBlocks(blocks);
+  }
+
+  async function processSingleDocument(entry, batchMode = false, idx = 1, queueTotal = 1) {
     if (!session.authenticated || !session.can_upload) {
       alert("Upload permission required.");
       return "error";
@@ -1417,6 +1510,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const file = entry.file || entry;
     const relPath = entry.relativePath || file.webkitRelativePath || file.name;
     const displayName = relPath || file.name;
+    const lowerName = file.name.toLowerCase();
 
     if (tg?.enableClosingConfirmation) tg.enableClosingConfirmation();
     try {
@@ -1428,42 +1522,63 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         return "skipped";
       }
 
-      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
-      const meta = await pdf.getMetadata().catch(() => ({}));
-      const metaTitle = (meta?.info?.Title || "").trim();
-      const total = pdf.numPages;
-      if (total > 50 && window.innerWidth < 650) {
-        log(`⚠️ Large PDF (${total}p) on mobile: keep screen awake until done.`);
-      }
-      const pages = [];
+      let pages = [];
+      let metaTitle = "";
       let ocrUsedCount = 0;
-      log(`Opened ${displayName} (${total} pages)`);
 
-      for (let i = 1; i <= total; i++) {
-        if (uploadQueueStop) return "stopped";
-        $("progBar").style.width = `${Math.round((i / total) * 100)}%`;
-        $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Page ${i} / ${total}...`;
-        const page = await pdf.getPage(i);
-        const textContent = await page.getTextContent();
-        let text = extractLinesFromTextContent(textContent);
-
-        if (text.replace(/\s+/g, "").length < 40) {
-          const viewport = page.getViewport({ scale: 1.8 });
-          const canvas = document.createElement("canvas");
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          const ctx = canvas.getContext("2d");
-          await page.render({ canvasContext: ctx, viewport }).promise;
-          const worker = await ensureOcrWorker();
-          const res = await worker.recognize(canvas);
-          text = (res.data?.text || "").trim();
-          ocrUsedCount++;
-          canvas.width = 0; canvas.height = 0;
+      if (lowerName.endsWith(".pdf")) {
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+        const meta = await pdf.getMetadata().catch(() => ({}));
+        metaTitle = (meta?.info?.Title || "").trim();
+        const total = pdf.numPages;
+        if (total > 50 && window.innerWidth < 650) {
+          log(`⚠️ Large PDF (${total}p) on mobile: keep screen awake until done.`);
         }
-        pages.push(text);
+        log(`Opened PDF ${displayName} (${total} pages)`);
+        for (let i = 1; i <= total; i++) {
+          if (uploadQueueStop) return "stopped";
+          $("progBar").style.width = `${Math.round((i / total) * 100)}%`;
+          $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Page ${i} / ${total}...`;
+          const page = await pdf.getPage(i);
+          const textContent = await page.getTextContent();
+          let text = extractLinesFromTextContent(textContent);
+
+          if (text.replace(/\s+/g, "").length < 40) {
+            const viewport = page.getViewport({ scale: 1.8 });
+            const canvas = document.createElement("canvas");
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext("2d");
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            const worker = await ensureOcrWorker();
+            const res = await worker.recognize(canvas);
+            text = (res.data?.text || "").trim();
+            ocrUsedCount++;
+            canvas.width = 0; canvas.height = 0;
+          }
+          pages.push(text);
+        }
+      } else if (lowerName.endsWith(".docx")) {
+        $("progBar").style.width = "60%";
+        $("progText").textContent = `[${idx}/${queueTotal}] Extracting Word document: ${displayName}...`;
+        pages = await extractDocxPages(buf);
+        log(`Extracted Word ${displayName} (${pages.length} sections)`);
+      } else if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls") || lowerName.endsWith(".xlsm") || lowerName.endsWith(".csv")) {
+        $("progBar").style.width = "60%";
+        $("progText").textContent = `[${idx}/${queueTotal}] Extracting Spreadsheet/CSV: ${displayName}...`;
+        pages = extractSpreadsheetPages(buf, file.name);
+        log(`Extracted Spreadsheet ${displayName} (${pages.length} data blocks)`);
+      } else if (lowerName.endsWith(".txt") || lowerName.endsWith(".md")) {
+        $("progBar").style.width = "60%";
+        pages = extractTextPages(buf);
+        log(`Extracted Text ${displayName} (${pages.length} sections)`);
+      } else {
+        log(`⚠️ Skipped unsupported format: ${displayName}`);
+        return "skipped";
       }
 
-      $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Uploading encrypted text chunks...`;
+      $("progBar").style.width = "92%";
+      $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Uploading encrypted chunks...`;
       const resp = await fetch("/api/ingest-pages", {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
@@ -1475,13 +1590,14 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           meta_title: metaTitle,
           file_hash: fileHash,
           pages,
-          ocr_pages: ocrUsedCount > 0 ? Array.from({ length: total }, (_, k) => k + 1) : [],
+          ocr_pages: ocrUsedCount > 0 ? Array.from({ length: pages.length }, (_, k) => k + 1) : [],
         }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       indexedHashes.add(fileHash);
-      log(`✅ Indexed ${data.doc_title} (${data.total_pages}p, ${data.chunk_count} chunks)`);
+      $("progBar").style.width = "100%";
+      log(`✅ Indexed ${data.doc_title} (${data.total_pages} section/p, ${data.chunk_count} chunks)`);
       $("progText").textContent = `Done: ${data.doc_title}`;
       return "indexed";
     } finally {
@@ -1492,15 +1608,14 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   async function handleFiles(fileOrEntryList) {
     const entries = Array.from(fileOrEntryList || [])
       .map(item => (item && item.file ? item : { file: item, relativePath: item?.webkitRelativePath || item?.name || "" }))
-      .filter(e => e.file && e.file.name.toLowerCase().endsWith(".pdf"))
+      .filter(e => e.file && isSupportedDocName(e.file.name))
       .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 
     if (!entries.length) {
-      log("ℹ️ No PDF files found in selection.");
+      log("ℹ️ No supported files (.pdf, .docx, .xlsx, .xls, .csv, .txt, .md) found.");
       return;
     }
 
-    // Refresh existing hashes right before processing a folder batch
     if ($("chkSkipIndexed").checked && session.is_admin) {
       try { await loadDocs(); } catch {}
     }
@@ -1512,13 +1627,13 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
     for (let i = 0; i < entries.length; i++) {
       if (uploadQueueStop) {
-        log(`⏹ Folder upload stopped by user (${i}/${entries.length} processed).`);
+        log(`⏹ Upload queue stopped (${i}/${entries.length} processed).`);
         break;
       }
       const cur = entries[i];
       $("queueText").textContent = `Queue: ${i + 1} / ${entries.length} · ${cur.relativePath}`;
       try {
-        const res = await processSinglePdf(cur, isBatch, i + 1, entries.length);
+        const res = await processSingleDocument(cur, isBatch, i + 1, entries.length);
         if (res === "indexed") indexed++;
         else if (res === "skipped") skipped++;
         else if (res === "stopped") break;
@@ -1534,7 +1649,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
   }
 
-  async function collectDroppedPdfEntries(dataTransfer) {
+  async function collectDroppedDocEntries(dataTransfer) {
     const items = Array.from(dataTransfer?.items || []);
     const hasEntries = items.some(it => typeof it.webkitGetAsEntry === "function");
     if (!hasEntries) {
@@ -1546,7 +1661,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       if (!entry) return;
       if (entry.isFile) {
         const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-        if (file && file.name.toLowerCase().endsWith(".pdf")) {
+        if (file && isSupportedDocName(file.name)) {
           collected.push({ file, relativePath: prefix ? `${prefix}/${file.name}` : file.name });
         }
       } else if (entry.isDirectory) {
@@ -1762,7 +1877,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   $("dropZone").addEventListener("drop", async e => {
     e.preventDefault();
     $("dropZone").classList.remove("drag");
-    const entries = await collectDroppedPdfEntries(e.dataTransfer);
+    const entries = await collectDroppedDocEntries(e.dataTransfer);
     handleFiles(entries);
   });
 

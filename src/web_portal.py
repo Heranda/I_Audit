@@ -17,7 +17,7 @@ from .config import Settings
 from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
 from .mini_app_html import ADMIN_UPLOAD_HTML
 from .pdf_processor import build_processed_pdf_from_pages
-from .security import AccessController, sanitize_pdf_filename, verify_telegram_init_data
+from .security import AccessController, sanitize_doc_filename, sanitize_pdf_filename, verify_telegram_init_data
 from .vector_store import KnowledgeBaseStore
 
 
@@ -257,7 +257,7 @@ class DocsApiHandler(tornado.web.RequestHandler):
             self.set_status(HTTPStatus.BAD_REQUEST)
             self.finish(json.dumps({"error": "Missing filename query parameter."}))
             return
-        safe_name = sanitize_pdf_filename(raw_name)
+        safe_name = sanitize_doc_filename(raw_name)
         deleted = await asyncio.to_thread(self.store.delete_document, safe_name)
         self.logger.info("WEB_PORTAL | DELETE %s | by=%s | deleted=%s", safe_name, auth["username"], deleted)
         self.finish(json.dumps({"deleted": deleted, "filename": safe_name}))
@@ -278,7 +278,7 @@ class DocsApiHandler(tornado.web.RequestHandler):
             self.set_status(HTTPStatus.BAD_REQUEST)
             self.finish(json.dumps({"error": "Missing filename or doc_title."}))
             return
-        safe_name = sanitize_pdf_filename(raw_name)
+        safe_name = sanitize_doc_filename(raw_name)
         renamed = await asyncio.to_thread(self.store.rename_document, safe_name, new_title)
         self.logger.info("WEB_PORTAL | RENAME %s -> %s | by=%s | ok=%s", safe_name, new_title, auth["username"], renamed)
         self.finish(json.dumps({"renamed": renamed, "filename": safe_name, "doc_title": new_title}))
@@ -339,11 +339,11 @@ class IngestPagesHandler(tornado.web.RequestHandler):
             # Drop generic root folder if nested >1 level so e.g. Audit_Root/Procedures/Cash.pdf -> Procedures__Cash.pdf
             sub_for_name = subfolders[1:] if len(subfolders) > 1 else subfolders
             prefix = "_".join(sub_for_name)
-            safe_name = sanitize_pdf_filename(f"{prefix}__{raw_filename}")
+            safe_name = sanitize_doc_filename(f"{prefix}__{raw_filename}")
             if not folder_tag:
                 folder_tag = " / ".join(s.replace("_", " ").strip() for s in sub_for_name if s.strip())
         else:
-            safe_name = sanitize_pdf_filename(raw_filename)
+            safe_name = sanitize_doc_filename(raw_filename)
 
         custom_title = str(payload.get("custom_title") or payload.get("doc_title") or "").strip()
         meta_title = str(payload.get("meta_title") or "").strip()

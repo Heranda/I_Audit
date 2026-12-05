@@ -42,7 +42,7 @@ from .audit_engine import AuditEngine, AuditReport, ClarificationRequest
 from .config import Settings
 from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
 from .pdf_processor import PdfOcrEngine
-from .security import AccessController, sanitize_pdf_filename, secure_delete_file
+from .security import SUPPORTED_DOC_EXTENSIONS, AccessController, sanitize_doc_filename, sanitize_pdf_filename, secure_delete_file
 from .vector_store import KnowledgeBaseStore
 from .web_portal import build_web_handlers
 
@@ -851,18 +851,24 @@ class AuditTelegramBot:
 
         doc = update.effective_message.document
         fname = doc.file_name or "document.pdf"
-        if not fname.lower().endswith(".pdf") and doc.mime_type != "application/pdf":
-            await update.effective_message.reply_text("Please upload valid `.pdf` files only.")
+        lower_fn = fname.lower()
+        is_supported = any(lower_fn.endswith(ext) for ext in SUPPORTED_DOC_EXTENSIONS) or doc.mime_type == "application/pdf"
+        if not is_supported:
+            await update.effective_message.reply_text(
+                "Please upload a supported audit reference file: <code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.xlsm</code>, <code>.csv</code>, <code>.txt</code>, or <code>.md</code>.",
+                parse_mode=ParseMode.HTML,
+            )
             return
 
         if doc.file_size and doc.file_size > 20 * 1024 * 1024:
             await update.effective_message.reply_text("File exceeds Telegram's 20 MB bot download limit.")
             return
 
-        safe_name = sanitize_pdf_filename(fname)
+        safe_name = sanitize_doc_filename(fname)
+        ext = Path(safe_name).suffix or ".pdf"
         status_msg = await update.effective_message.reply_text(
-            f"📥 Downloading &amp; queuing OCR for <code>{html.escape(safe_name)}</code>...\n"
-            "<i>You can keep running /list_docs or other commands while this finishes.</i>",
+            f"📥 Downloading &amp; indexing <code>{html.escape(safe_name)}</code>...\n"
+            "<i>You can keep running /search or other commands while this finishes.</i>",
             parse_mode=ParseMode.HTML,
         )
 
@@ -870,7 +876,7 @@ class AuditTelegramBot:
         try:
             tg_file = await context.bot.get_file(doc.file_id)
             if self.settings.delete_raw_pdf_after_ingest:
-                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
                     temp_pdf_path = Path(tf.name)
                 await tg_file.download_to_drive(custom_path=str(temp_pdf_path))
                 ingest_path = temp_pdf_path
@@ -1404,7 +1410,7 @@ def run_telegram_bot(
     app.add_handler(CallbackQueryHandler(bot_handler.handle_batch_callback, pattern="^batch_(add|docx|xlsx|clear)$"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_clarify_callback, pattern="^clarify:"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_audit_action_callback, pattern="^audit_(deep|memo)$"))
-    app.add_handler(MessageHandler(filters.Document.PDF, bot_handler.handle_pdf_upload))
+    app.add_handler(MessageHandler(filters.Document.ALL, bot_handler.handle_pdf_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot_handler.handle_finding_message))
 
     logger.info(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import gc
 import hashlib
 import io
@@ -240,10 +241,16 @@ def _detect_title_from_text(
     ):
         return cleaned_meta[:160]
 
+    if filename.lower().endswith((".xlsx", ".xls", ".xlsm", ".csv")):
+        return _clean_filename_title(filename)
+
     if first_page_text.strip():
         raw_lines = [re.sub(r"\s+", " ", ln).strip() for ln in first_page_text.splitlines()]
         clean_lines = [_strip_ocr_edge_noise(ln) for ln in raw_lines if ln]
-        clean_lines = [ln for ln in clean_lines if ln and len(ln) >= 4]
+        clean_lines = [
+            ln for ln in clean_lines
+            if ln and len(ln) >= 4 and not ln.startswith(("Sheet:", "Columns:")) and "|" not in ln
+        ]
 
         # Pass 1: prefer lines explicitly naming a Procedure / Policy / Guideline / NBE Directive
         for idx, ln in enumerate(clean_lines[:20]):
@@ -514,3 +521,173 @@ def process_pdf(
         )
     finally:
         doc.close()
+
+
+def _paginate_blocks(blocks: list[str], max_chars_per_page: int = 2400) -> list[str]:
+    pages: list[str] = []
+    buf: list[str] = []
+    cur_len = 0
+    for b in blocks:
+        b = (b or "").strip()
+        if not b:
+            continue
+        if buf and cur_len + len(b) + 2 > max_chars_per_page:
+            pages.append("\n\n".join(buf))
+            buf = [b]
+            cur_len = len(b)
+        else:
+            buf.append(b)
+            cur_len += len(b) + 2
+    if buf:
+        pages.append("\n\n".join(buf))
+    return pages or [""]
+
+
+def _extract_docx_pages(doc_path: Path) -> tuple[list[str], str]:
+    from docx import Document
+    from docx.oxml.table import CT_Tbl
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    doc = Document(str(doc_path))
+    meta_title = (doc.core_properties.title or "").strip() if doc.core_properties else ""
+    blocks: list[str] = []
+    for child in doc.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            p = Paragraph(child, doc)
+            txt = " ".join((p.text or "").split()).strip()
+            if not txt:
+                continue
+            style_name = (p.style.name or "").lower() if p.style else ""
+            if "heading" in style_name or "title" in style_name:
+                blocks.append(txt.upper() if len(txt) <= 80 and txt.islower() else txt)
+            else:
+                blocks.append(txt)
+        elif isinstance(child, CT_Tbl):
+            tbl = Table(child, doc)
+            row_lines: list[str] = []
+            for r in tbl.rows:
+                cells = [" ".join((c.text or "").split()).strip() for c in r.cells]
+                if any(cells):
+                    row_lines.append(" | ".join(cells))
+            if row_lines:
+                blocks.append("\n".join(row_lines))
+
+    return _paginate_blocks(blocks), meta_title
+
+
+def _rows_to_structured_pages(sheet_name: str, rows: list[list[str]], rows_per_page: int = 35) -> list[str]:
+    cleaned_rows = [[(" ".join(str(c or "").split())).strip() for c in r] for r in rows]
+    non_empty = [r for r in cleaned_rows if any(r)]
+    if not non_empty:
+        return []
+    header_row = non_empty[0]
+    header_line = " | ".join(h for h in header_row if h) or " | ".join(header_row)
+    data_rows = non_empty[1:] if len(non_empty) > 1 else []
+    if not data_rows:
+        return [f"Sheet: {sheet_name}\nColumns: {header_line}"]
+
+    pages: list[str] = []
+    for i in range(0, len(data_rows), rows_per_page):
+        batch = data_rows[i : i + rows_per_page]
+        lines = [f"Sheet: {sheet_name}", f"Columns: {header_line}"]
+        for r in batch:
+            # Trim trailing empty cells for compactness
+            trimmed = list(r)
+            while trimmed and not trimmed[-1]:
+                trimmed.pop()
+            if trimmed:
+                lines.append(" | ".join(trimmed))
+        pages.append("\n".join(lines))
+    return pages
+
+
+def _extract_xlsx_pages(doc_path: Path) -> list[str]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(filename=str(doc_path), read_only=True, data_only=True)
+    all_pages: list[str] = []
+    try:
+        for ws in wb.worksheets:
+            raw_rows = [
+                [("" if v is None else str(v)) for v in row]
+                for row in ws.iter_rows(values_only=True)
+            ]
+            all_pages.extend(_rows_to_structured_pages(ws.title, raw_rows))
+    finally:
+        wb.close()
+    return all_pages or [""]
+
+
+def _extract_csv_pages(doc_path: Path) -> list[str]:
+    raw_text = doc_path.read_text(encoding="utf-8-sig", errors="replace")
+    reader = csv.reader(io.StringIO(raw_text))
+    rows = [list(r) for r in reader]
+    return _rows_to_structured_pages(doc_path.stem, rows) or [""]
+
+
+def _extract_text_pages(doc_path: Path) -> list[str]:
+    raw_text = doc_path.read_text(encoding="utf-8-sig", errors="replace")
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", raw_text) if b.strip()]
+    return _paginate_blocks(blocks)
+
+
+def process_document(
+    doc_path: Path,
+    chunk_size_chars: int = 1000,
+    chunk_overlap_chars: int = 150,
+    catalog: dict[str, str] | None = None,
+    ocr_engine: PdfOcrEngine | None = None,
+    ocr_callback: Callable[[pymupdf.Page], str] | None = None,
+    display_filename: str | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
+) -> ProcessedPdf:
+    """Extract structured chunks from PDF, Word (.docx), Excel (.xlsx/.xlsm), CSV (.csv), or Text (.txt/.md)."""
+    ext = doc_path.suffix.lower()
+    if ext == ".pdf":
+        return process_pdf(
+            doc_path,
+            chunk_size_chars=chunk_size_chars,
+            chunk_overlap_chars=chunk_overlap_chars,
+            catalog=catalog,
+            ocr_engine=ocr_engine,
+            ocr_callback=ocr_callback,
+            display_filename=display_filename,
+            progress_callback=progress_callback,
+        )
+
+    filename = display_filename or doc_path.name
+    file_hash = compute_file_hash(doc_path)
+    cat = catalog if catalog is not None else _load_catalog(doc_path.parent)
+    meta_title = ""
+
+    if ext == ".docx":
+        page_texts, meta_title = _extract_docx_pages(doc_path)
+    elif ext in (".xlsx", ".xlsm"):
+        page_texts = _extract_xlsx_pages(doc_path)
+    elif ext == ".csv":
+        page_texts = _extract_csv_pages(doc_path)
+    elif ext in (".txt", ".md"):
+        page_texts = _extract_text_pages(doc_path)
+    else:
+        raise ValueError(f"Unsupported document format: {ext}")
+
+    total_pages = len(page_texts)
+    if progress_callback is not None and total_pages > 0:
+        try:
+            progress_callback(total_pages, total_pages, 0)
+        except Exception:
+            pass
+
+    return build_processed_pdf_from_pages(
+        filename=filename,
+        page_texts=page_texts,
+        file_hash=file_hash,
+        chunk_size_chars=chunk_size_chars,
+        chunk_overlap_chars=chunk_overlap_chars,
+        ocr_pages=[],
+        ocr_warning_pages=[],
+        catalog=cat,
+        meta_title=meta_title,
+    )
