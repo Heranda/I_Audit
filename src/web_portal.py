@@ -532,7 +532,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       const resp = await fetch("/api/backfill-vectors", { method: "POST", headers: { "X-Admin-Passcode": pass } });
       const data = await resp.json();
       if (!resp.ok) { log("❌ " + (data.error || resp.status)); }
-      else { log(`⚡ Semantic vectors: updated=${data.updated}, remaining=${data.remaining}, status=${data.status}`); }
+      else { log(`⚡ Semantic vectors: updated=${data.updated}, remaining=${data.remaining}, status=${data.status}${data.error ? " | " + data.error : ""}`); }
     } catch (e) {
       log("❌ Vector backfill error: " + e.message);
     } finally {

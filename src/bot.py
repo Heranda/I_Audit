@@ -531,16 +531,29 @@ class AuditTelegramBot:
                         )
                         return
 
+                    if status == "error":
+                        err_txt = html.escape(str(res.get("error") or "Unknown Gemini embedding error"))
+                        await status_msg.edit_text(
+                            f"❌ <b>Semantic Vector Indexing Failed</b>\n"
+                            f"• Vectorized before error: <b>{total_updated}</b>\n"
+                            f"• Remaining: <b>{remaining}</b>\n"
+                            f"• Reason: <code>{err_txt}</code>",
+                            parse_mode=ParseMode.HTML,
+                        )
+                        return
+
                     if status == "quota_paused":
                         wait_s = min(max(float(res.get("retry_after", 35.0)) + 3.0, 20.0), 68.0)
+                        err_txt = html.escape(str(res.get("error") or ""))
                         if now - last_edit >= 15.0:
                             last_edit = now
                             try:
+                                detail_line = f"\n• Detail: <code>{err_txt[:140]}</code>" if err_txt else ""
                                 await status_msg.edit_text(
                                     f"⚡ <b>Semantic Vector Indexing (Running in Background)</b>\n"
                                     f"• Vectorized so far: <b>{total_updated}</b>\n"
                                     f"• Remaining: <b>{remaining}</b>\n"
-                                    f"• Cooling down {int(wait_s)}s for Gemini free-tier window...",
+                                    f"• Cooling down {int(wait_s)}s for Gemini free-tier window...{detail_line}",
                                     parse_mode=ParseMode.HTML,
                                 )
                             except Exception:

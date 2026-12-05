@@ -37,6 +37,7 @@ class EmbeddingClient:
         self._cooldown_until: float = 0.0
         self.last_error: str = ""
         self.last_retry_after: float = 0.0
+        self.last_is_rate_limit: bool = False
 
         if self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here":
             try:
@@ -108,6 +109,7 @@ class EmbeddingClient:
         total = len(texts)
         self.last_error = ""
         self.last_retry_after = 0.0
+        self.last_is_rate_limit = False
 
         for start in range(0, total, batch_size):
             batch = list(texts[start : start + batch_size])
@@ -142,6 +144,7 @@ class EmbeddingClient:
                     retry_s = float(m_retry.group(1)) if m_retry else 60.0
                     self.last_error = msg[:300]
                     self.last_retry_after = retry_s
+                    self.last_is_rate_limit = is_rate_limit
 
                     if is_rate_limit and attempt <= max_retries and retry_s <= 6.0:
                         wait_s = max(2.0, retry_s)

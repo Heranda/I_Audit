@@ -942,12 +942,17 @@ class KnowledgeBaseStore:
             vecs = self.embedding_client.embed_documents(texts, batch_size=chunk_batch)
             if vecs is None:
                 self.invalidate_cache()
+                is_rl = getattr(self.embedding_client, "last_is_rate_limit", True)
+                err_msg = getattr(self.embedding_client, "last_error", "")
+                if not err_msg and self.embedding_client._in_cooldown():
+                    is_rl = True
+                    err_msg = "In 60s embedding rate-limit cooldown"
                 return {
                     "updated": updated,
                     "remaining": len(missing) - updated,
-                    "status": "quota_paused",
+                    "status": "quota_paused" if is_rl else "error",
                     "retry_after": getattr(self.embedding_client, "last_retry_after", 30.0) or 30.0,
-                    "error": getattr(self.embedding_client, "last_error", "")[:180],
+                    "error": err_msg[:220],
                 }
 
             if self.is_supabase:
