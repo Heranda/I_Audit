@@ -913,6 +913,13 @@ class KnowledgeBaseStore:
 
         return stitched[: min(top_k + 3, 14)]
 
+    def get_vector_stats(self) -> dict[str, int]:
+        """Return total vs vectorized chunk counts using the cached corpus."""
+        rows, _, _ = self._get_indexed_corpus()
+        total = len(rows)
+        vectorized = sum(1 for r in rows if r.get("embedding") is not None)
+        return {"total_chunks": total, "vectorized_chunks": vectorized}
+
     def backfill_missing_embeddings(
         self,
         max_chunks: int = 80,

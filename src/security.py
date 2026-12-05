@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import json
 import logging
 import re
+import time
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
+from urllib.parse import parse_qsl
 
 
 def setup_logging(log_file: Path, level: int = logging.INFO) -> logging.Logger:
@@ -164,3 +168,50 @@ def secure_delete_file(file_path: Path) -> None:
             file_path.unlink(missing_ok=True)
     except Exception:
         file_path.unlink(missing_ok=True)
+
+
+def verify_telegram_init_data(
+    init_data: str,
+    bot_token: str,
+    max_age_seconds: int = 86400,
+) -> dict[str, Any] | None:
+    """Verify Telegram Mini App WebApp.initData HMAC-SHA256 signature and return user metadata."""
+    raw = (init_data or "").strip()
+    token = (bot_token or "").strip()
+    if not raw or not token:
+        return None
+
+    try:
+        pairs = parse_qsl(raw, keep_blank_values=True)
+    except Exception:
+        return None
+
+    data = dict(pairs)
+    provided_hash = data.get("hash", "")
+    if not provided_hash:
+        return None
+
+    try:
+        auth_date = int(data.get("auth_date", "0"))
+    except ValueError:
+        return None
+    if auth_date <= 0 or (max_age_seconds > 0 and (time.time() - auth_date) > max_age_seconds):
+        return None
+
+    check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs) if k != "hash")
+    secret_key = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
+    expected_hash = hmac.new(secret_key, check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_hash, provided_hash):
+        return None
+
+    user_raw = data.get("user", "")
+    if not user_raw:
+        return None
+    try:
+        user_obj = json.loads(user_raw)
+        uid = int(user_obj["id"])
+    except Exception:
+        return None
+
+    username = str(user_obj.get("username") or user_obj.get("first_name") or f"user_{uid}").strip()
+    return {"user_id": uid, "username": username, "auth_date": auth_date}

@@ -1039,6 +1039,156 @@ def test_dual_llm_fallback_and_embedding_quota_circuit_breaker(tmp_path: Path) -
     assert hits and hits[0].semantic_score > 0
 
 
+def test_telegram_mini_app_init_data_auth_analyzer_batch_and_export(tmp_path: Path) -> None:
+    import hashlib
+    import hmac
+    import time
+    from urllib.parse import urlencode
+    import tornado.testing
+    import tornado.web
+    from src.llm_client import LLMProvider
+    from src.security import AccessController, verify_telegram_init_data
+    from src.web_portal import build_web_handlers
+
+    bot_token = "123456:ABC-DEF-TEST-TOKEN"
+
+    def _make_init_data(uid: int, username: str, age_offset: int = 0) -> str:
+        auth_date = int(time.time()) + age_offset
+        user_json = json.dumps({"id": uid, "username": username, "first_name": username}, separators=(",", ":"))
+        pairs = sorted([("auth_date", str(auth_date)), ("query_id", "AAHdF6IQAAAAAN0XohDhrOrc"), ("user", user_json)])
+        check_string = "\n".join(f"{k}={v}" for k, v in pairs)
+        secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+        sig = hmac.new(secret_key, check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+        return urlencode(pairs + [("hash", sig)])
+
+    valid_auditor_init = _make_init_data(1001, "auditor_user")
+    valid_admin_init = _make_init_data(9001, "admin_user")
+    bad_user_init = _make_init_data(9999, "intruder")
+
+    parsed = verify_telegram_init_data(valid_auditor_init, bot_token)
+    assert parsed is not None and parsed["user_id"] == 1001 and parsed["username"] == "auditor_user"
+    assert verify_telegram_init_data(valid_auditor_init + "tamper", bot_token) is None
+    assert verify_telegram_init_data(_make_init_data(1001, "old", age_offset=-100000), bot_token) is None
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+    store = KnowledgeBaseStore(db_path=tmp_path / "mini.db", embedding_client=EmbeddingClient())
+    store.sync_directory(kb_dir)
+
+    class _MiniMockLLM(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            if "Strict Internal Audit Citation" in system_prompt:
+                return json.dumps({"verified_criteria": "1. Branch Operations Manual — Page 1\n  • Requirement: Overnight cash limit ETB 500,000."})
+            if "Senior Audit Writer" in system_prompt:
+                return "MEMO TO: Branch Manager\nSUBJECT: Excess Cash Held Overnight"
+            if "Should we ask the auditor" in user_prompt:
+                return json.dumps({"needs_clarification": False})
+            return json.dumps(
+                {
+                    "condition": "Teller held ETB 850,000 overnight.",
+                    "criteria": "1. Branch Operations Manual — Page 1",
+                    "root_cause": "• Weak EOD supervision.",
+                    "risk_type": "Operational Risk",
+                    "risk_severity": "High — Excess overnight cash.",
+                    "control_gap": "Operating Effectiveness Failure — Vault transfer skipped.",
+                    "potential_impact": "• Cash loss exposure.",
+                    "recommendation": "1. Enforce EOD vault lock.\n  ◦ Owner: Branch Manager\n  ◦ Timeline: Immediate",
+                    "verification_evidence": "☐ Vault Dual-Custody Log",
+                }
+            )
+
+    engine = AuditEngine(store=store, llm=_MiniMockLLM(), top_k=6, min_relevance_score=0.01)
+    logger = setup_logging(tmp_path / "mini.log")
+    settings = Settings(
+        telegram_bot_token=bot_token,
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        allow_authorized_uploads=False,
+        admin_upload_passcode="secret-pass",
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "mini.db",
+        log_file=tmp_path / "mini.log",
+    )
+    access = AccessController(
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        allow_authorized_uploads=False,
+        logger=logger,
+    )
+
+    async def _run_http() -> None:
+        app = tornado.web.Application(build_web_handlers(settings, store, logger, access=access, engine=engine))
+        sock, port = tornado.testing.bind_unused_port()
+        server = tornado.httpserver.HTTPServer(app)
+        server.add_sockets([sock])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            import urllib.request
+            import urllib.error
+
+            def _req(path: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None):
+                r = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
+                try:
+                    with urllib.request.urlopen(r, timeout=10) as resp:
+                        return resp.status, resp.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read()
+
+            st, html_bytes = await asyncio.to_thread(_req, "/mini-app")
+            assert st == 200 and b"telegram-web-app.js" in html_bytes
+
+            # Intruder blocked
+            st_bad, _ = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": bad_user_init})
+            assert st_bad == 403
+
+            # Auditor allowed on /api/me, /api/analyze, /api/memo, /api/export, blocked on admin delete
+            st_me, raw_me = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": valid_auditor_init})
+            assert st_me == 200
+            me = json.loads(raw_me)
+            assert me["user_id"] == 1001 and me["is_admin"] is False and me["can_upload"] is False
+
+            st_del, _ = await asyncio.to_thread(_req, "/api/docs?filename=x.pdf", "DELETE", {"X-Telegram-Init-Data": valid_auditor_init})
+            assert st_del == 403
+
+            st_an, raw_an = await asyncio.to_thread(
+                _req,
+                "/api/analyze",
+                "POST",
+                {"X-Telegram-Init-Data": valid_auditor_init, "Content-Type": "application/json"},
+                json.dumps({"finding": "Teller held ETB 850,000 overnight without supervisor sign off"}).encode(),
+            )
+            assert st_an == 200
+            an = json.loads(raw_an)
+            assert an["type"] == "report" and an["report"]["risk_type"] == "Operational Risk" and len(an["sources"]) > 0
+
+            st_memo, raw_memo = await asyncio.to_thread(
+                _req,
+                "/api/memo",
+                "POST",
+                {"X-Telegram-Init-Data": valid_auditor_init, "Content-Type": "application/json"},
+                json.dumps({"report": an["report"]}).encode(),
+            )
+            assert st_memo == 200 and "MEMO TO:" in json.loads(raw_memo)["memo"]
+
+            st_exp, docx_bytes = await asyncio.to_thread(
+                _req,
+                "/api/export",
+                "POST",
+                {"X-Telegram-Init-Data": valid_auditor_init, "Content-Type": "application/json"},
+                json.dumps({"format": "docx", "reports": [an["report"], an["report"]]}).encode(),
+            )
+            assert st_exp == 200 and docx_bytes[:2] == b"PK"
+
+            # Admin initData shows is_admin=True
+            st_adm, raw_adm = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": valid_admin_init})
+            assert st_adm == 200 and json.loads(raw_adm)["is_admin"] is True
+        finally:
+            server.stop()
+
+    asyncio.run(_run_http())
+
+
 
 
 

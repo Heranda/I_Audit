@@ -24,6 +24,7 @@ from telegram import (
     InputFile,
     MenuButtonCommands,
     Update,
+    WebAppInfo,
 )
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
@@ -166,6 +167,14 @@ class AuditTelegramBot:
     def _report_keyboard(self, user_id: int) -> InlineKeyboardMarkup:
         return _export_keyboard(len(self._audit_baskets.get(user_id, [])))
 
+    def _mini_app_markup(self) -> InlineKeyboardMarkup | None:
+        base = (self.settings.webhook_url or "").strip().rstrip("/")
+        if not base.startswith("https://"):
+            return None
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton("🌐 Open Audit Mini App", web_app=WebAppInfo(url=f"{base}/mini-app"))]]
+        )
+
     async def _reply_chunks(
         self,
         update: Update,
@@ -272,6 +281,7 @@ class AuditTelegramBot:
             "After each analysis, tap the buttons below the report to export a formatted "
             "<b>Word Working Paper (.docx)</b> or <b>Excel Issue Tracker (.xlsx)</b>.\n\n"
             "<b>Commands:</b>\n"
+            "• /portal — Open the Audit Mini App (Analyzer, Batch &amp; PDF Upload)\n"
             "• /list_docs — View indexed policy titles &amp; page counts (files stay confidential)\n"
             "• /search &lt;keywords&gt; — Look up policy citations &amp; pages\n"
             "• /export_docx — Export your latest finding as a Word Working Paper\n"
@@ -280,7 +290,27 @@ class AuditTelegramBot:
             f"{upload_line}"
             f"{admin_lines}"
         )
-        await self._reply_chunks(update, msg)
+        await self._reply_chunks(update, msg, reply_markup=self._mini_app_markup())
+
+    async def cmd_portal(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/portal"):
+            return
+        markup = self._mini_app_markup()
+        if markup is None:
+            await self._reply_chunks(
+                update,
+                "🌐 <b>Audit Mini App</b> requires an HTTPS <code>WEBHOOK_URL</code> (active automatically on Render).",
+            )
+            return
+        await self._reply_chunks(
+            update,
+            "🌐 <b>Bank Internal Audit Mini App</b>\n\n"
+            "Tap below to open the unified in-Telegram workspace:\n"
+            "• <b>🔍 Audit Analyzer</b> — Analyze findings &amp; inspect page citations\n"
+            "• <b>📦 Batch Tracker</b> — Combine findings into .docx / .xlsx exports\n"
+            "• <b>📚 Upload &amp; Library</b> — Confidential browser-side OCR PDF upload &amp; doc management",
+            reply_markup=markup,
+        )
 
     async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/help"):
@@ -302,7 +332,7 @@ class AuditTelegramBot:
             "• /export_docx | /export_xlsx — Export latest audit finding\n"
             "• /reload | /delete_doc &lt;filename&gt; — (Admin only)"
         )
-        await self._reply_chunks(update, msg)
+        await self._reply_chunks(update, msg, reply_markup=self._mini_app_markup())
 
     async def cmd_list_docs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/list_docs"):
@@ -1118,6 +1148,7 @@ class AuditTelegramBot:
 async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
     commands = [
         BotCommand("start", "Start & overview of the audit assistant"),
+        BotCommand("portal", "Launch Audit Mini App (Analyzer, Batch & PDF Upload)"),
         BotCommand("help", "How to submit findings & confidentiality guide"),
         BotCommand("list_docs", "View indexed procedures, editions & page counts"),
         BotCommand("search", "Keyword search across uploaded policies"),
@@ -1142,9 +1173,11 @@ async def _run_unified_webhook_server(
     app: Application,
     settings: Settings,
     store: KnowledgeBaseStore,
+    access: AccessController,
+    engine: AuditEngine,
     logger: logging.Logger,
 ) -> None:
-    """Run Telegram webhook alongside /health and the Browser-Side OCR Portal on one port."""
+    """Run Telegram webhook alongside /health and the Telegram Mini App / Portal on one port."""
     secret_tok = hashlib.sha256(settings.telegram_bot_token.encode("utf-8")).hexdigest()[:32]
     full_webhook_url = f"{settings.webhook_url}/webhook"
 
@@ -1167,14 +1200,14 @@ async def _run_unified_webhook_server(
                 "secret_token": secret_tok,
             },
         ),
-        *build_web_handlers(settings, store, logger),
+        *build_web_handlers(settings, store, logger, access=access, engine=engine, bot=app.bot),
     ]
     tornado_app = tornado.web.Application(handlers)
     http_server = TornadoHTTPServer(tornado_app, max_buffer_size=50 * 1024 * 1024)
     http_server.listen(settings.port, address="0.0.0.0")
 
-    logger.info("Running in WEBHOOK + PORTAL mode on 0.0.0.0:%d -> %s", settings.port, full_webhook_url)
-    logger.info("Admin Browser-OCR Uploader available at %s/admin-upload", settings.webhook_url)
+    logger.info("Running in WEBHOOK + MINI APP mode on 0.0.0.0:%d -> %s", settings.port, full_webhook_url)
+    logger.info("Telegram Mini App available at %s/mini-app", settings.webhook_url)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1231,6 +1264,7 @@ def run_telegram_bot(
         .build()
     )
     app.add_handler(CommandHandler("start", bot_handler.cmd_start))
+    app.add_handler(CommandHandler("portal", bot_handler.cmd_portal))
     app.add_handler(CommandHandler("help", bot_handler.cmd_help))
     app.add_handler(CommandHandler("list_docs", bot_handler.cmd_list_docs))
     app.add_handler(CommandHandler("search", bot_handler.cmd_search))
@@ -1258,7 +1292,7 @@ def run_telegram_bot(
     )
 
     if settings.webhook_url:
-        asyncio.run(_run_unified_webhook_server(app, settings, store, logger))
+        asyncio.run(_run_unified_webhook_server(app, settings, store, access, engine, logger))
     else:
         _start_health_server(settings.health_port, logger)
         logger.info("Running in POLLING mode")
