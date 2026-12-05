@@ -72,7 +72,7 @@ class Settings:
 
     # Gemini Free Tier
     gemini_api_key: str = ""
-    gemini_chat_model: str = "gemini-3.8-flash"
+    gemini_chat_model: str = "gemini-3.5-flash-lite"
     gemini_embed_model: str = "gemini-embedding-001"
     gemini_embed_dim: int = 768
 
@@ -144,7 +144,7 @@ class Settings:
             admin_upload_passcode=_clean_secret(os.getenv("ADMIN_UPLOAD_PASSCODE")),
             llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
             gemini_api_key=_clean_secret(os.getenv("GEMINI_API_KEY")),
-            gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash").strip(),
+            gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite").strip(),
             gemini_embed_model=os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001").strip(),
             gemini_embed_dim=int(os.getenv("GEMINI_EMBED_DIM", "768")),
             groq_api_key=_clean_secret(os.getenv("GROQ_API_KEY")),

@@ -969,8 +969,11 @@ def test_dual_llm_fallback_and_embedding_quota_circuit_breaker(tmp_path: Path) -
     import numpy as np
     from src.llm_client import FallbackLLMClient, LLMProvider, build_llm_client
 
+    primary_calls = {"n": 0}
+
     class _RateLimitedPrimary(LLMProvider):
         def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            primary_calls["n"] += 1
             raise RuntimeError("429 RESOURCE_EXHAUSTED quota limit")
 
     class _HealthyFallback(LLMProvider):
@@ -979,6 +982,8 @@ def test_dual_llm_fallback_and_embedding_quota_circuit_breaker(tmp_path: Path) -
 
     client = FallbackLLMClient(_RateLimitedPrimary(), _HealthyFallback(), "gemini", "groq")
     assert client.generate("sys", "usr") == "FALLBACK_OK"
+    assert client.generate("sys", "usr") == "FALLBACK_OK"  # skips primary during 60s cooldown
+    assert primary_calls["n"] == 1
 
     # build_llm_client wires FallbackLLMClient when both keys are present
     s = Settings(

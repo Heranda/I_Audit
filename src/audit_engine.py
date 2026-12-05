@@ -352,9 +352,28 @@ class AuditEngine:
         self.min_relevance_score = min_relevance_score
         self.logger = logger or logging.getLogger("bank_audit_bot")
 
+    def _rule_expand_banking_queries(self, finding: str) -> list[str]:
+        """Instant 0ms deterministic banking synonym expansion before touching any LLM."""
+        low = finding.lower()
+        queries = [finding]
+        rules: list[tuple[tuple[str, ...], str]] = [
+            (("shortage", "surplus", "overage", "teller cash", "cse"), "teller cash shortage surplus CSE cash supervisor system suspense balancing"),
+            (("cash limit", "holding limit", "overnight", "vault", "cash box"), "teller cash holding limit vault dual custody EOD cash box"),
+            (("signature", "specimen", "mandate", "transfer", "withdrawal"), "customer signature verification specimen mandate authorization maker checker"),
+            (("rtgs", "ats", "swift", "remittance"), "RTGS transfer authorization dual control signature NBE payment"),
+            (("gl", "suspense", "reconcil", "outstanding"), "general ledger suspense account reconciliation aging clearance"),
+            (("loan", "credit", "collateral", "disburse", "staff loan", "facility"), "credit facility approval collateral valuation disbursement NBE directive"),
+            (("liquidity", "reserve", "nbe", "cash ratio"), "liquidity ratio reserve requirement NBE directive reporting"),
+            (("atm", "card", "pos", "dispense"), "ATM cash loading reconciliation journal custodian dual control"),
+        ]
+        for triggers, expansion in rules:
+            if any(t in low for t in triggers):
+                queries.append(expansion)
+        return queries[:4]
+
     def _expand_banking_queries(self, finding: str) -> list[str]:
         """Generate banking-terminology synonym queries to improve recall across procedures & NBE directives."""
-        queries = [finding]
+        queries = self._rule_expand_banking_queries(finding)
         try:
             raw = self.llm.generate(
                 system_prompt=EXPAND_QUERY_PROMPT,
@@ -364,11 +383,11 @@ class AuditEngine:
             extras = _extract_json_array(raw)
             if extras:
                 for q in extras[:3]:
-                    if q.lower() != finding.lower():
+                    if q.lower() not in {x.lower() for x in queries}:
                         queries.append(q)
         except Exception as exc:
             self.logger.debug("Query expansion skipped (%s)", exc)
-        return queries
+        return queries[:5]
 
     def _verify_grounding_pass(
         self,
@@ -481,14 +500,25 @@ class AuditEngine:
         if not finding:
             raise ValueError("Audit finding description cannot be empty.")
 
-        queries = self._expand_banking_queries(finding)
+        fast_queries = self._rule_expand_banking_queries(finding)
         k = max(self.top_k, 12) if deep_dive else self.top_k
+        min_sc = 0.03 if deep_dive else self.min_relevance_score
         chunks = self.store.search_multi(
-            queries,
+            fast_queries,
             top_k=k,
-            min_score=0.03 if deep_dive else self.min_relevance_score,
+            min_score=min_sc,
             stitch_neighbors=True,
         )
+        # Only pay an extra LLM query-expansion round-trip if deterministic expansion found sparse hits
+        if len(chunks) < 3 or deep_dive:
+            llm_queries = self._expand_banking_queries(finding)
+            if len(llm_queries) > len(fast_queries):
+                chunks = self.store.search_multi(
+                    llm_queries,
+                    top_k=k,
+                    min_score=min_sc,
+                    stitch_neighbors=True,
+                )
 
         sources_xml = _format_retrieved_sources(chunks)
         user_prompt = (
