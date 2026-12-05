@@ -640,97 +640,379 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Bank Internal Audit — Mini App &amp; Confidential Portal</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
-      --bg: var(--tg-theme-secondary-bg-color, #f1f5f9);
+      --bg: var(--tg-theme-secondary-bg-color, #eef2f7);
       --card: var(--tg-theme-bg-color, #ffffff);
+      --surface: rgba(148, 163, 184, 0.10);
       --text: var(--tg-theme-text-color, #0f172a);
       --hint: var(--tg-theme-hint-color, #64748b);
-      --accent: var(--tg-theme-button-color, #1b365d);
+      --accent: var(--tg-theme-button-color, #1e3a8a);
       --accent-text: var(--tg-theme-button-text-color, #ffffff);
-      --border: rgba(148, 163, 184, 0.28);
+      --border: rgba(148, 163, 184, 0.24);
       --ok: #15803d;
+      --ok-bg: rgba(21, 128, 61, 0.12);
       --warn: #b45309;
+      --warn-bg: rgba(217, 119, 6, 0.13);
       --err: #b91c1c;
+      --err-bg: rgba(220, 38, 38, 0.12);
+      --shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
     }
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); padding: 12px; font-size: 14px; }
-    .wrap { max-width: 920px; margin: 0 auto; padding-bottom: 36px; }
-    .header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-    .brand { font-size: 18px; font-weight: 800; color: var(--accent); display: flex; align-items: center; gap: 8px; }
-    .pill { font-size: 11.5px; padding: 4px 9px; border-radius: 99px; background: var(--card); border: 1px solid var(--border); color: var(--hint); font-weight: 600; }
-    .pill.ok { color: var(--ok); border-color: rgba(21,128,61,0.35); }
-    .tabs { display: flex; gap: 6px; margin-bottom: 12px; background: var(--card); padding: 5px; border-radius: 10px; border: 1px solid var(--border); }
-    .tab { flex: 1; text-align: center; padding: 9px 8px; border-radius: 7px; font-weight: 700; font-size: 13px; cursor: pointer; border: none; background: transparent; color: var(--hint); }
-    .tab.active { background: var(--accent); color: var(--accent-text); }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 11px; padding: 15px; margin-bottom: 12px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      max-width: 100%;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 12px 12px calc(32px + env(safe-area-inset-bottom));
+    }
+    .hero {
+      background: linear-gradient(135deg, #0b1f3a 0%, #1e3a8a 60%, #2563eb 100%);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .hero-title {
+      font-size: 16.5px;
+      font-weight: 800;
+      letter-spacing: -0.2px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hero-sub {
+      font-size: 11.5px;
+      opacity: 0.85;
+      margin-top: 2px;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      font-weight: 700;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .pill.ok {
+      background: rgba(34, 197, 94, 0.22);
+      border-color: rgba(134, 239, 172, 0.45);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 12px;
+      background: var(--card);
+      padding: 5px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+    }
+    .tab {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 9px 6px;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: var(--hint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: all 0.15s ease;
+    }
+    .tab.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      box-shadow: 0 2px 8px rgba(30, 58, 138, 0.25);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      max-width: 100%;
+      overflow: hidden;
+    }
+    .card-title {
+      font-weight: 800;
+      font-size: 14.5px;
+      color: var(--text);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .muted {
+      font-size: 12.5px;
+      color: var(--hint);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      max-width: 100%;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
     input[type="password"], input[type="text"], textarea {
-      width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-      font-size: 14px; background: var(--bg); color: var(--text);
+      width: 100%;
+      max-width: 100%;
+      padding: 11px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      background: var(--surface);
+      color: var(--text);
+      outline: none;
     }
-    textarea { min-height: 92px; resize: vertical; line-height: 1.45; }
+    input:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+    textarea { min-height: 98px; resize: vertical; line-height: 1.5; }
     button {
-      background: var(--accent); color: var(--accent-text); border: none; border-radius: 8px;
-      padding: 9px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      max-width: 100%;
+      transition: transform 0.08s ease, opacity 0.15s ease;
     }
+    button:active { transform: scale(0.98); }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
-    button.sec { background: #475569; color: #fff; }
-    button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--border); }
-    button.del { background: #b91c1c; color: #fff; padding: 5px 10px; font-size: 12px; }
-    button.sm { padding: 6px 10px; font-size: 12px; }
+    button.sec { background: #475569; color: #ffffff; }
+    button.ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    button.del { background: var(--err-bg); color: var(--err); border: 1px solid rgba(220,38,38,0.25); padding: 6px 11px; font-size: 12px; }
+    button.sm { padding: 7px 11px; font-size: 12px; border-radius: 8px; }
     .hidden { display: none !important; }
-    .sec-block { margin-bottom: 11px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
-    .sec-block:last-child { border-bottom: none; margin-bottom: 0; }
-    .sec-title { font-weight: 800; font-size: 13px; color: var(--accent); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.3px; }
-    .sec-body { white-space: pre-wrap; line-height: 1.5; font-size: 13.5px; }
-    .clarify-box { border: 1px solid rgba(180,83,9,0.35); background: rgba(245,158,11,0.08); border-radius: 10px; padding: 13px; margin-bottom: 12px; }
-    .choice-btn { display: block; width: 100%; text-align: left; margin-top: 7px; background: var(--card); color: var(--text); border: 1px solid var(--border); }
-    .drop { border: 2px dashed #94a3b8; border-radius: 10px; padding: 22px; text-align: center; background: var(--bg); cursor: pointer; margin-top: 10px; }
-    .drop.drag { border-color: var(--accent); background: rgba(59,130,246,0.08); }
-    .bar-bg { width: 100%; height: 9px; background: rgba(148,163,184,0.25); border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
-    .bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s; }
-    .log { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 8px; max-height: 190px; overflow-y: auto; white-space: pre-wrap; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--accent); font-weight: 700; }
-    details { margin-top: 8px; }
-    summary { cursor: pointer; font-weight: 700; color: var(--accent); font-size: 13px; }
-    .cite-card { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px; margin-top: 7px; font-size: 12.5px; }
-    .status-toast { font-size: 12.5px; font-weight: 600; margin-top: 8px; }
+    .badge-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 11px;
+    }
+    .chip {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .chip.high { background: var(--err-bg); color: var(--err); }
+    .chip.medium { background: var(--warn-bg); color: var(--warn); }
+    .chip.low { background: var(--ok-bg); color: var(--ok); }
+    .chip.info { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .sec-block {
+      background: var(--surface);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 9px;
+      max-width: 100%;
+    }
+    .sec-block:last-child { margin-bottom: 0; }
+    .sec-title {
+      font-weight: 800;
+      font-size: 11.5px;
+      color: var(--accent);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .sec-body {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.55;
+      font-size: 13.5px;
+    }
+    .clarify-box {
+      border: 1px solid rgba(217, 119, 6, 0.35);
+      background: var(--warn-bg);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .choice-btn {
+      display: block;
+      width: 100%;
+      text-align: left;
+      margin-top: 8px;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .drop {
+      border: 2px dashed rgba(100, 116, 139, 0.45);
+      border-radius: 12px;
+      padding: 20px 14px;
+      text-align: center;
+      background: var(--surface);
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    .drop.drag { border-color: var(--accent); background: rgba(37, 99, 235, 0.08); }
+    .bar-bg {
+      width: 100%;
+      height: 8px;
+      background: rgba(148, 163, 184, 0.25);
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 9px 0 6px;
+    }
+    .bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #1d4ed8, #0ea5e9);
+      border-radius: 99px;
+      transition: width 0.25s ease;
+    }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px;
+      border-radius: 9px;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .doc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 12px;
+      margin-top: 9px;
+      max-width: 100%;
+    }
+    .doc-title {
+      font-weight: 800;
+      font-size: 13.5px;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .doc-fn {
+      font-size: 11.5px;
+      color: var(--hint);
+      margin-top: 3px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .doc-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    details { margin-top: 10px; max-width: 100%; }
+    summary { cursor: pointer; font-weight: 700; color: var(--accent); font-size: 12.5px; }
+    .cite-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 11px;
+      margin-top: 8px;
+      font-size: 12.5px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .status-toast {
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
-    <div class="brand">🏦 Bank Internal Audit Portal</div>
+  <div class="hero">
+    <div>
+      <div class="hero-title">🏦 Internal Audit Studio</div>
+      <div class="hero-sub">Strictly Book-Grounded Banking Audit &amp; Confidential Library</div>
+    </div>
     <span id="authBadge" class="pill">Connecting...</span>
   </div>
 
   <!-- Desktop browser passcode fallback (hidden automatically inside Telegram Mini App) -->
   <div id="passcodeCard" class="card hidden">
-    <div style="font-weight:700;margin-bottom:6px;">🔐 Desktop Portal Unlock</div>
-    <div class="row">
-      <input id="passcode" type="password" style="flex:1;min-width:210px;" placeholder="Enter Admin Upload Passcode" autocomplete="off" />
-      <button id="btnUnlock" type="button">Unlock Portal</button>
+    <div class="card-title">🔐 Desktop Portal Unlock</div>
+    <div class="row" style="margin-top:8px;">
+      <input id="passcode" type="password" style="flex:1;min-width:190px;" placeholder="Enter Admin Upload Passcode" autocomplete="off" />
+      <button id="btnUnlock" type="button">Unlock</button>
     </div>
   </div>
 
   <div id="mainTabs" class="tabs">
-    <button class="tab active" data-tab="analyzer">🔍 Audit Analyzer</button>
+    <button class="tab active" data-tab="analyzer">🔍 Analyzer</button>
     <button class="tab" data-tab="batch">📦 Batch (<span id="batchCount">0</span>)</button>
-    <button class="tab" data-tab="library">📚 Upload &amp; Library</button>
+    <button class="tab" data-tab="library">📚 Library</button>
   </div>
 
   <!-- TAB 1: AUDIT ANALYZER -->
   <div id="pane-analyzer">
     <div class="card">
-      <div style="font-weight:700;margin-bottom:6px;">Submit Audit Observation / Finding</div>
+      <div class="card-title">Audit Observation / Finding</div>
+      <div class="muted" style="margin-bottom:8px;">Describe the branch or department control exception in English. Avoid customer PII.</div>
       <textarea id="findingInput" placeholder="Example: Teller held ETB 850,000 in teller drawer overnight without vault transfer or supervisor sign-off..."></textarea>
-      <div class="row" style="margin-top:9px;justify-content:space-between;">
+      <div class="row" style="margin-top:10px;justify-content:space-between;">
         <label style="font-size:12.5px;color:var(--hint);display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="chkDeepDive" type="checkbox" /> 🔎 Deep-Dive All Books
         </label>
@@ -740,23 +1022,24 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div id="clarifyBox" class="clarify-box hidden">
-      <div style="font-weight:800;margin-bottom:4px;">🤔 Quick Audit Clarification Needed</div>
-      <div id="clarifyQuestion" style="font-size:13.5px;margin-bottom:6px;"></div>
+      <div class="card-title">🤔 Quick Clarification Needed</div>
+      <div id="clarifyQuestion" class="muted" style="color:var(--text);margin-bottom:6px;"></div>
       <div id="clarifyChoices"></div>
     </div>
 
     <div id="reportCard" class="card hidden">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <div style="font-weight:800;font-size:15px;color:var(--accent);">📋 9-Section Grounded Audit Report</div>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="card-title" style="margin:0;">📋 Audit Assessment</div>
         <div class="row">
-          <button id="btnSaveBatch" class="sm" type="button">➕ Save to Batch</button>
-          <button id="btnDraftMemo" class="sm sec" type="button">✉️ Memo</button>
+          <button id="btnSaveBatch" class="sm" type="button">➕ Save Batch</button>
+          <button id="btnDraftMemo" class="sm ghost" type="button">✉️ Memo</button>
         </div>
       </div>
+      <div id="reportBadges" class="badge-row"></div>
       <div id="reportSections"></div>
-      <div class="row" style="margin-top:12px;">
-        <button id="btnSingleDocx" class="sm" type="button">📄 Download .docx</button>
-        <button id="btnSingleXlsx" class="sm sec" type="button">📊 Download .xlsx</button>
+      <div class="grid-2">
+        <button id="btnSingleDocx" class="sm" type="button">📄 Working Paper (.docx)</button>
+        <button id="btnSingleXlsx" class="sm sec" type="button">📊 Issue Tracker (.xlsx)</button>
         <button id="btnSendSingleDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
         <button id="btnSendSingleXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
       </div>
@@ -768,71 +1051,71 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
     <div id="memoCard" class="card hidden">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
-        <div style="font-weight:800;color:var(--accent);">✉️ Management Audit Observation Memo</div>
+        <div class="card-title" style="margin:0;">✉️ Management Observation Memo</div>
         <button id="btnCopyMemo" class="sm ghost" type="button">Copy</button>
       </div>
-      <div id="memoBody" style="white-space:pre-wrap;font-size:13px;line-height:1.5;"></div>
+      <div id="memoBody" class="sec-body"></div>
     </div>
   </div>
 
   <!-- TAB 2: BATCH TRACKER -->
   <div id="pane-batch" class="hidden">
     <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
-        <div>
-          <div style="font-weight:800;color:var(--accent);">📦 Multi-Finding Audit Batch</div>
-          <div style="font-size:12px;color:var(--hint);">Combine findings into one combined Working Paper (.docx) or row-by-row Issue Tracker (.xlsx).</div>
-        </div>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">📦 Multi-Finding Audit Batch</div>
         <button id="btnClearBatch" class="del" type="button">Clear All</button>
       </div>
-      <div class="row" style="margin-bottom:10px;">
-        <button id="btnBatchDocx" class="sm" type="button">📦 Download Batch .docx</button>
-        <button id="btnBatchXlsx" class="sm sec" type="button">📊 Download Tracker .xlsx</button>
+      <div class="muted">Save multiple findings during a branch/department audit and export one combined Working Paper (.docx) or Issue Tracker (.xlsx).</div>
+      <div class="grid-2">
+        <button id="btnBatchDocx" class="sm" type="button">📦 Batch Working Paper</button>
+        <button id="btnBatchXlsx" class="sm sec" type="button">📊 Batch Issue Tracker</button>
         <button id="btnSendBatchDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
         <button id="btnSendBatchXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
       </div>
-      <div id="batchList" style="font-size:13px;color:var(--hint);">No findings saved yet. Analyze a finding and tap "➕ Save to Batch".</div>
+      <div id="batchList" class="muted" style="margin-top:12px;">No findings saved yet. Analyze a finding and tap "➕ Save Batch".</div>
     </div>
   </div>
 
   <!-- TAB 3: UPLOAD & LIBRARY -->
   <div id="pane-library" class="hidden">
     <div id="uploaderCard" class="card">
-      <div style="font-weight:800;color:var(--accent);margin-bottom:4px;">🔒 Confidential Browser-Side OCR PDF Uploader</div>
-      <div style="font-size:12.5px;color:var(--hint);margin-bottom:10px;">
-        PDFs are OCR'd directly on your device. Raw PDFs never leave your browser—only encrypted text &amp; page citations are saved.
+      <div class="card-title">🔒 Confidential Browser-Side OCR PDF Uploader</div>
+      <div class="muted" style="margin-bottom:10px;">
+        PDFs are scanned &amp; OCR'd directly on your device. Raw PDF files never leave your device—only encrypted text &amp; page citations are stored.
       </div>
-      <input id="customTitle" type="text" placeholder="Optional: Official Procedure / NBE Directive Name (e.g. Branch Operations Procedure Edition 2)" />
+      <input id="customTitle" type="text" placeholder="Official Procedure / NBE Directive Name (optional)" />
       <div id="dropZone" class="drop">
-        <div><b>Tap or drag PDF files here</b> (multiple supported)</div>
-        <div style="font-size:11.5px;color:var(--hint);margin-top:4px;">Tip: For huge 150+ page scanned PDFs, Telegram Desktop or a PC browser is fastest.</div>
+        <div style="font-weight:700;">📄 Tap or drag PDF files here</div>
+        <div class="muted" style="font-size:11.5px;margin-top:4px;">For large 150+ page scanned manuals, Telegram Desktop or a PC browser is fastest.</div>
         <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple style="display:none" />
       </div>
       <div class="bar-bg"><div id="progBar" class="bar"></div></div>
-      <div id="progText" style="font-size:12.5px;color:var(--hint);margin-bottom:8px;">Idle.</div>
-      <div id="logBox" class="log">Ready.</div>
+      <div id="progText" class="muted">Ready to upload.</div>
+      <details>
+        <summary>Activity Log</summary>
+        <div id="logBox" class="log" style="margin-top:7px;">Ready.</div>
+      </details>
     </div>
 
     <div id="vectorCard" class="card admin-only hidden">
-      <div class="row" style="justify-content:space-between;">
-        <div>
-          <div style="font-weight:800;color:var(--accent);">⚡ Semantic Vector Index</div>
-          <div id="vectorText" style="font-size:12.5px;color:var(--hint);">Checking...</div>
-        </div>
-        <div class="row">
-          <button id="btnBackfillStep" class="sm" type="button">Index 80 Chunks</button>
-          <button id="btnBackfillAuto" class="sm sec" type="button">▶ Auto-Index All</button>
-        </div>
+      <div class="card-title">⚡ AI Semantic Search Readiness</div>
+      <div id="vectorText" class="muted">Checking...</div>
+      <div class="muted" style="font-size:11.5px;margin-top:3px;">
+        Manuals are split into searchable passages ("chunks"). Semantic vectors let the AI match meaning, while keyword search stays active for any remaining chunks.
       </div>
       <div class="bar-bg"><div id="vecBar" class="bar"></div></div>
+      <div class="grid-2">
+        <button id="btnBackfillStep" class="sm ghost" type="button">Index 80 Chunks</button>
+        <button id="btnBackfillAuto" class="sm" type="button">▶ Auto-Index All</button>
+      </div>
     </div>
 
     <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-        <div style="font-weight:800;color:var(--accent);">📚 Indexed Confidential Library</div>
+      <div class="row" style="justify-content:space-between;margin-bottom:4px;">
+        <div class="card-title" style="margin:0;">📚 Indexed Confidential Library</div>
         <button id="btnRefreshDocs" class="sm ghost" type="button">Refresh</button>
       </div>
-      <div id="docsArea" style="font-size:13px;color:var(--hint);">Loading documents...</div>
+      <div id="docsArea" class="muted">Loading documents...</div>
     </div>
   </div>
 </div>
@@ -879,7 +1162,6 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     renderBatch();
   }
 
-  // Tab switching
   document.querySelectorAll(".tab").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
@@ -912,7 +1194,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const total = vs.total_chunks || 0;
     const vec = vs.vectorized_chunks || 0;
     const pct = total ? Math.round((vec / total) * 100) : 0;
-    $("vectorText").textContent = `${vec} / ${total} chunks indexed (${pct}%)`;
+    const rem = Math.max(0, total - vec);
+    $("vectorText").textContent = rem === 0 && total > 0
+      ? `All ${total} passages indexed (100% AI Semantic Search ready)`
+      : `${vec} / ${total} passages indexed (${pct}%) · ${rem} remaining`;
     $("vecBar").style.width = `${pct}%`;
   }
 
@@ -948,7 +1233,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   // -------- TAB 1: ANALYZER --------
   const SECTION_LABELS = [
     ["condition", "1. Condition"],
-    ["criteria", "2. Criteria"],
+    ["criteria", "2. Criteria (Strictly Grounded)"],
     ["root_cause", "3. Root Cause"],
     ["risk_type", "4. Risk Type"],
     ["risk_severity", "5. Risk / Severity Level"],
@@ -1018,6 +1303,21 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   }
 
   function renderReport(rep, sources) {
+    const sevRaw = (rep.risk_severity || "").split("—")[0].trim();
+    const sevLow = sevRaw.toLowerCase();
+    const sevClass = sevLow.includes("high") ? "high" : (sevLow.includes("low") ? "low" : "medium");
+    const badges = $("reportBadges");
+    badges.innerHTML = "";
+    const addChip = (txt, cls) => {
+      if (!txt) return;
+      const sp = document.createElement("span");
+      sp.className = `chip ${cls}`;
+      sp.textContent = txt;
+      badges.appendChild(sp);
+    };
+    addChip(`Risk: ${sevRaw || "Medium"}`, sevClass);
+    addChip((rep.risk_type || "").split("\n")[0].slice(0, 48), "info");
+
     const container = $("reportSections");
     container.innerHTML = "";
     SECTION_LABELS.forEach(([key, label]) => {
@@ -1040,7 +1340,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     sources.forEach(s => {
       const d = document.createElement("div");
       d.className = "cite-card";
-      d.innerHTML = `<b>${escapeHtml(s.doc_title)}</b> · p.${s.page_number} · <span style="color:var(--hint)">${escapeHtml(s.section_heading)} (score ${s.score})</span><div style="margin-top:4px;white-space:pre-wrap;">${escapeHtml(s.excerpt)}</div>`;
+      d.innerHTML = `<b>${escapeHtml(s.doc_title)}</b> · p.${s.page_number}<div class="muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(s.section_heading)} (score ${s.score})</div><div style="margin-top:5px;white-space:pre-wrap;">${escapeHtml(s.excerpt)}</div>`;
       sList.appendChild(d);
     });
     $("sourcesDetails").classList.toggle("hidden", sources.length === 0);
@@ -1056,7 +1356,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       arr.push(currentReport);
       saveBatch(arr);
       $("btnSaveBatch").textContent = `✅ Saved (${arr.length})`;
-      setTimeout(() => { $("btnSaveBatch").textContent = "➕ Save to Batch"; }, 1400);
+      setTimeout(() => { $("btnSaveBatch").textContent = "➕ Save Batch"; }, 1400);
     }
   });
 
@@ -1130,20 +1430,22 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const arr = loadBatch();
     const box = $("batchList");
     if (!arr.length) {
-      box.innerHTML = 'No findings saved yet. Analyze a finding and tap "➕ Save to Batch".';
+      box.innerHTML = 'No findings saved yet. Analyze a finding and tap "➕ Save Batch".';
       return;
     }
     box.innerHTML = "";
     arr.forEach((r, idx) => {
+      const sev = (r.risk_severity || "").split("—")[0].trim() || "Medium";
+      const sevCls = sev.toLowerCase().includes("high") ? "high" : (sev.toLowerCase().includes("low") ? "low" : "medium");
       const item = document.createElement("div");
       item.className = "cite-card";
       item.innerHTML = `
         <div class="row" style="justify-content:space-between;">
-          <b>#${idx + 1} · ${escapeHtml((r.risk_severity || "").split("—")[0].trim())} · ${escapeHtml(r.risk_type || "")}</b>
+          <span class="chip ${sevCls}">#${idx + 1} · ${escapeHtml(sev)}</span>
           <button class="del" data-idx="${idx}">Remove</button>
         </div>
-        <div style="margin-top:5px;"><b>Condition:</b> ${escapeHtml((r.condition || "").slice(0, 220))}</div>
-        <div style="margin-top:3px;color:var(--hint);"><b>Criteria:</b> ${escapeHtml((r.criteria || "").slice(0, 180))}</div>
+        <div style="margin-top:6px;"><b>Condition:</b> ${escapeHtml((r.condition || "").slice(0, 220))}</div>
+        <div class="muted" style="margin-top:4px;"><b>Criteria:</b> ${escapeHtml((r.criteria || "").slice(0, 180))}</div>
       `;
       item.querySelector("button.del").addEventListener("click", () => {
         const next = loadBatch();
@@ -1292,19 +1594,20 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const docs = data.documents || [];
     if (!docs.length) { $("docsArea").textContent = "No documents indexed yet."; return; }
 
-    let html = `<table><thead><tr><th>Official Title &amp; Ref</th><th>Pages</th><th>Chunks</th>${session.is_admin ? "<th>Actions</th>" : ""}</tr></thead><tbody>`;
+    let html = "";
     for (const d of docs) {
-      html += `<tr>
-        <td><b>${escapeHtml(d.doc_title)}</b><br><span style="color:var(--hint);font-size:11.5px;">${escapeHtml(d.filename)}</span></td>
-        <td>${d.total_pages}</td>
-        <td>${d.chunk_count}</td>
-        ${session.is_admin ? `<td>
-          <button class="sm sec ren" data-fn="${encodeURIComponent(d.filename)}" data-title="${encodeURIComponent(d.doc_title)}">Rename</button>
-          <button class="del" data-fn="${encodeURIComponent(d.filename)}">Del</button>
-        </td>` : ""}
-      </tr>`;
+      html += `<div class="doc-card">
+        <div class="doc-title">${escapeHtml(d.doc_title)}</div>
+        <div class="doc-fn">${escapeHtml(d.filename)}</div>
+        <div class="doc-meta">
+          <span class="chip info">${d.total_pages} pages · ${d.chunk_count} chunks</span>
+          ${session.is_admin ? `<div class="row">
+            <button class="sm ghost ren" data-fn="${encodeURIComponent(d.filename)}" data-title="${encodeURIComponent(d.doc_title)}">Rename</button>
+            <button class="del" data-fn="${encodeURIComponent(d.filename)}">Delete</button>
+          </div>` : ""}
+        </div>
+      </div>`;
     }
-    html += `</tbody></table>`;
     $("docsArea").innerHTML = html;
 
     if (session.is_admin) {
@@ -1353,12 +1656,12 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
     autoBackfillStop = false;
     $("btnBackfillAuto").dataset.running = "1";
-    $("btnBackfillAuto").textContent = "⏹ Stop";
+    $("btnBackfillAuto").textContent = "⏹ Stop Indexing";
     try {
       while (!autoBackfillStop) {
         const res = await runBackfillStep();
         if (!res.remaining || res.status === "complete" || res.status === "error") break;
-        const waitMs = res.status === "quota_paused" ? 63000 : 14000;
+        const waitMs = res.status === "quota_paused" ? 63000 : 52000;
         log(`Waiting ${Math.round(waitMs / 1000)}s for Gemini free-tier window...`);
         await new Promise(r => setTimeout(r, waitMs));
       }
