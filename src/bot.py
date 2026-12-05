@@ -532,11 +532,14 @@ class AuditTelegramBot:
                         return
 
                     if status == "error":
+                        k = self.settings.gemini_api_key
+                        fp = f"{k[:4]}...{k[-4:]} (len={len(k)})" if len(k) >= 10 else f"len={len(k)}"
                         err_txt = html.escape(str(res.get("error") or "Unknown Gemini embedding error"))
                         await status_msg.edit_text(
                             f"❌ <b>Semantic Vector Indexing Failed</b>\n"
                             f"• Vectorized before error: <b>{total_updated}</b>\n"
                             f"• Remaining: <b>{remaining}</b>\n"
+                            f"• Key loaded on server: <code>{html.escape(fp)}</code>\n"
                             f"• Reason: <code>{err_txt}</code>",
                             parse_mode=ParseMode.HTML,
                         )

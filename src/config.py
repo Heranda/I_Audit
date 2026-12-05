@@ -38,6 +38,13 @@ def _resolve_path(raw: str, default: str) -> Path:
     return p if p.is_absolute() else BASE_DIR / p
 
 
+def _clean_secret(raw: str | None) -> str:
+    val = (raw or "").strip()
+    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        val = val[1:-1].strip()
+    return val
+
+
 def _normalize_supabase_rest_url(raw: str | None) -> str:
     url = (raw or "").strip().rstrip("/")
     if not url:
@@ -126,21 +133,21 @@ class Settings:
         health_raw = os.getenv("HEALTH_PORT", "").strip()
 
         return cls(
-            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_bot_token=_clean_secret(os.getenv("TELEGRAM_BOT_TOKEN")),
             allowed_user_ids=allowed_ids,
             admin_user_ids=admin_ids,
             uploader_user_ids=uploader_ids,
             allow_authorized_uploads=_parse_bool(os.getenv("ALLOW_AUTHORIZED_UPLOADS"), True),
             delete_raw_pdf_after_ingest=_parse_bool(os.getenv("DELETE_RAW_PDF_AFTER_INGEST"), True),
             delete_uploaded_pdf_message=_parse_bool(os.getenv("DELETE_UPLOADED_PDF_MESSAGE"), True),
-            kb_encryption_key=os.getenv("KB_ENCRYPTION_KEY", "").strip(),
-            admin_upload_passcode=os.getenv("ADMIN_UPLOAD_PASSCODE", "").strip(),
+            kb_encryption_key=_clean_secret(os.getenv("KB_ENCRYPTION_KEY")),
+            admin_upload_passcode=_clean_secret(os.getenv("ADMIN_UPLOAD_PASSCODE")),
             llm_provider=os.getenv("LLM_PROVIDER", "gemini").strip().lower(),
-            gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+            gemini_api_key=_clean_secret(os.getenv("GEMINI_API_KEY")),
             gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash").strip(),
             gemini_embed_model=os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001").strip(),
             gemini_embed_dim=int(os.getenv("GEMINI_EMBED_DIM", "768")),
-            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            groq_api_key=_clean_secret(os.getenv("GROQ_API_KEY")),
             groq_chat_model=os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b").strip(),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1").strip(),
             ollama_chat_model=os.getenv("OLLAMA_CHAT_MODEL", "llama3.1:8b").strip(),
