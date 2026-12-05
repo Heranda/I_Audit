@@ -782,18 +782,36 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <!-- PANE 4: UPLOAD & LIBRARY (ADMIN ONLY) -->
       <section id="pane-library" class="admin-only hidden">
         <div id="uploaderCard" class="card card-accent">
-          <div class="card-title">🔒 Confidential Browser-Side OCR PDF Uploader</div>
+          <div class="card-title">🔒 Confidential Browser-Side OCR PDF &amp; Folder Uploader</div>
           <div class="muted" style="margin-bottom:10px;">
-            PDFs are scanned &amp; OCR'd directly on your device. Raw PDF files never leave your browser—only encrypted text &amp; page citations are stored.
+            Upload individual PDFs or an <b>entire folder with nested subfolders</b> (Policies, Procedures, Directives).
+            All OCR runs locally on your device — raw PDFs never leave your browser.
           </div>
-          <input id="customTitle" type="text" placeholder="Official Procedure / NBE Directive Name (optional)" />
+          <input id="customTitle" type="text" placeholder="Official Procedure / NBE Directive Name (for single-file upload)" />
+          <div class="grid-2" style="margin-top:9px;">
+            <button id="btnPickFiles" class="sm" type="button">📄 Select PDF File(s)</button>
+            <button id="btnPickFolder" class="sm gold" type="button">📁 Upload Folder (Subfolders)</button>
+          </div>
+          <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple style="display:none" />
+          <input id="folderInput" type="file" webkitdirectory directory multiple accept="application/pdf,.pdf" style="display:none" />
           <div id="dropZone" class="drop">
-            <div style="font-weight:700;">📄 Tap or drag PDF files here</div>
-            <div class="muted" style="font-size:11.5px;margin-top:4px;">For large 150+ page scanned manuals, Telegram Desktop or a PC browser is fastest.</div>
-            <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple style="display:none" />
+            <div style="font-weight:700;">📂 Or drag &amp; drop a whole folder or PDF files here</div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;">Tip: For large multi-folder uploads, Telegram Desktop or a PC browser (Chrome/Edge) works fastest.</div>
+          </div>
+          <div class="row" style="margin-top:9px;gap:12px;">
+            <label style="font-size:12px;color:var(--hint);display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="chkFolderTag" type="checkbox" checked /> Tag title with subfolder (e.g. [Procedures])
+            </label>
+            <label style="font-size:12px;color:var(--hint);display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="chkSkipIndexed" type="checkbox" checked /> Skip unchanged PDFs (SHA-256)
+            </label>
+          </div>
+          <div id="queueRow" class="row hidden" style="justify-content:space-between;margin-top:9px;">
+            <div id="queueText" class="muted" style="font-weight:700;color:var(--sec-title);">Queue: 0 / 0</div>
+            <button id="btnStopUploadQueue" class="del" type="button">⏹ Stop Queue</button>
           </div>
           <div class="bar-bg"><div id="progBar" class="bar"></div></div>
-          <div id="progText" class="muted">Ready to upload.</div>
+          <div id="progText" class="muted">Ready to upload files or an entire folder.</div>
           <details>
             <summary>Activity Log</summary>
             <div id="logBox" class="log" style="margin-top:7px;">Ready.</div>
@@ -901,6 +919,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   let currentSources = [];
   let ocrWorker = null;
   let autoBackfillStop = false;
+  let uploadQueueStop = false;
+  let indexedHashes = new Set();
 
   const $ = id => document.getElementById(id);
   const authBadge = $("authBadge");
@@ -1389,15 +1409,25 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     return lines.join("\n");
   }
 
-  async function processSinglePdf(file) {
+  async function processSinglePdf(entry, batchMode = false, idx = 1, queueTotal = 1) {
     if (!session.authenticated || !session.can_upload) {
       alert("Upload permission required.");
-      return;
+      return "error";
     }
+    const file = entry.file || entry;
+    const relPath = entry.relativePath || file.webkitRelativePath || file.name;
+    const displayName = relPath || file.name;
+
     if (tg?.enableClosingConfirmation) tg.enableClosingConfirmation();
     try {
       const buf = await file.arrayBuffer();
       const fileHash = await sha256Hex(buf);
+      if ($("chkSkipIndexed").checked && indexedHashes.has(fileHash)) {
+        log(`⏭ Skipped unchanged: ${displayName}`);
+        $("progText").textContent = `[${idx}/${queueTotal}] Skipped unchanged: ${displayName}`;
+        return "skipped";
+      }
+
       const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
       const meta = await pdf.getMetadata().catch(() => ({}));
       const metaTitle = (meta?.info?.Title || "").trim();
@@ -1407,11 +1437,12 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       }
       const pages = [];
       let ocrUsedCount = 0;
-      log(`Opened ${file.name} (${total} pages)`);
+      log(`Opened ${displayName} (${total} pages)`);
 
       for (let i = 1; i <= total; i++) {
+        if (uploadQueueStop) return "stopped";
         $("progBar").style.width = `${Math.round((i / total) * 100)}%`;
-        $("progText").textContent = `${file.name}: Page ${i} / ${total}...`;
+        $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Page ${i} / ${total}...`;
         const page = await pdf.getPage(i);
         const textContent = await page.getTextContent();
         let text = extractLinesFromTextContent(textContent);
@@ -1432,36 +1463,116 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         pages.push(text);
       }
 
-      $("progText").textContent = `${file.name}: Uploading encrypted text chunks...`;
+      $("progText").textContent = `[${idx}/${queueTotal}] ${displayName}: Uploading encrypted text chunks...`;
       const resp = await fetch("/api/ingest-pages", {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           filename: file.name,
-          custom_title: $("customTitle").value.trim(),
+          relative_path: relPath,
+          include_folder_in_title: $("chkFolderTag").checked,
+          custom_title: batchMode ? "" : $("customTitle").value.trim(),
           meta_title: metaTitle,
           file_hash: fileHash,
           pages,
-          ocr_pages: ocrUsedCount > 0 ? Array.from({ length: total }, (_, idx) => idx + 1) : [],
+          ocr_pages: ocrUsedCount > 0 ? Array.from({ length: total }, (_, k) => k + 1) : [],
         }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      indexedHashes.add(fileHash);
       log(`✅ Indexed ${data.doc_title} (${data.total_pages}p, ${data.chunk_count} chunks)`);
-      $("progText").textContent = `Done: ${data.filename}`;
-      await loadDocs();
+      $("progText").textContent = `Done: ${data.doc_title}`;
+      return "indexed";
     } finally {
       if (tg?.disableClosingConfirmation) tg.disableClosingConfirmation();
     }
   }
 
-  async function handleFiles(fileList) {
-    const files = Array.from(fileList || []).filter(f => f.name.toLowerCase().endsWith(".pdf"));
-    if (!files.length) return;
-    for (const file of files) {
-      try { await processSinglePdf(file); }
-      catch (err) { log(`❌ Error on ${file.name}: ${err.message}`); }
+  async function handleFiles(fileOrEntryList) {
+    const entries = Array.from(fileOrEntryList || [])
+      .map(item => (item && item.file ? item : { file: item, relativePath: item?.webkitRelativePath || item?.name || "" }))
+      .filter(e => e.file && e.file.name.toLowerCase().endsWith(".pdf"))
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
+    if (!entries.length) {
+      log("ℹ️ No PDF files found in selection.");
+      return;
     }
+
+    // Refresh existing hashes right before processing a folder batch
+    if ($("chkSkipIndexed").checked && session.is_admin) {
+      try { await loadDocs(); } catch {}
+    }
+
+    uploadQueueStop = false;
+    const isBatch = entries.length > 1;
+    $("queueRow").classList.toggle("hidden", !isBatch);
+    let indexed = 0, skipped = 0, failed = 0;
+
+    for (let i = 0; i < entries.length; i++) {
+      if (uploadQueueStop) {
+        log(`⏹ Folder upload stopped by user (${i}/${entries.length} processed).`);
+        break;
+      }
+      const cur = entries[i];
+      $("queueText").textContent = `Queue: ${i + 1} / ${entries.length} · ${cur.relativePath}`;
+      try {
+        const res = await processSinglePdf(cur, isBatch, i + 1, entries.length);
+        if (res === "indexed") indexed++;
+        else if (res === "skipped") skipped++;
+        else if (res === "stopped") break;
+      } catch (err) {
+        failed++;
+        log(`❌ Error on ${cur.relativePath}: ${err.message}`);
+      }
+    }
+    await loadDocs();
+    $("queueText").textContent = `Finished: ${indexed} indexed · ${skipped} skipped · ${failed} failed`;
+    if (isBatch) {
+      $("progText").textContent = `Folder complete: ${indexed} indexed, ${skipped} skipped, ${failed} error(s).`;
+    }
+  }
+
+  async function collectDroppedPdfEntries(dataTransfer) {
+    const items = Array.from(dataTransfer?.items || []);
+    const hasEntries = items.some(it => typeof it.webkitGetAsEntry === "function");
+    if (!hasEntries) {
+      return Array.from(dataTransfer?.files || []).map(f => ({ file: f, relativePath: f.name }));
+    }
+
+    const collected = [];
+    async function walkEntry(entry, prefix = "") {
+      if (!entry) return;
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        if (file && file.name.toLowerCase().endsWith(".pdf")) {
+          collected.push({ file, relativePath: prefix ? `${prefix}/${file.name}` : file.name });
+        }
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const readAll = async () => {
+          const all = [];
+          while (true) {
+            const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+            if (!batch || !batch.length) break;
+            all.push(...batch);
+          }
+          return all;
+        };
+        const children = await readAll();
+        const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+        for (const ch of children) {
+          await walkEntry(ch, nextPrefix);
+        }
+      }
+    }
+
+    for (const it of items) {
+      const entry = it.webkitGetAsEntry();
+      if (entry) await walkEntry(entry, "");
+    }
+    return collected;
   }
 
   async function loadDocs() {
@@ -1470,6 +1581,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     if (!resp.ok) { $("docsArea").textContent = data.error || "Failed to load docs."; return; }
     updateVectorStats(data.vector_stats);
     const docs = data.documents || [];
+    indexedHashes = new Set(docs.map(d => d.file_hash).filter(Boolean));
     if (!docs.length) { $("docsArea").textContent = "No documents indexed yet."; return; }
 
     let html = "";
@@ -1639,14 +1751,19 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   });
   $("btnRefreshUsers").addEventListener("click", loadUsers);
 
+  $("btnPickFiles").addEventListener("click", () => $("fileInput").click());
+  $("btnPickFolder").addEventListener("click", () => $("folderInput").click());
+  $("btnStopUploadQueue").addEventListener("click", () => { uploadQueueStop = true; });
   $("dropZone").addEventListener("click", () => $("fileInput").click());
-  $("fileInput").addEventListener("change", () => handleFiles($("fileInput").files));
+  $("fileInput").addEventListener("change", () => { handleFiles($("fileInput").files); $("fileInput").value = ""; });
+  $("folderInput").addEventListener("change", () => { handleFiles($("folderInput").files); $("folderInput").value = ""; });
   $("dropZone").addEventListener("dragover", e => { e.preventDefault(); $("dropZone").classList.add("drag"); });
   $("dropZone").addEventListener("dragleave", () => $("dropZone").classList.remove("drag"));
-  $("dropZone").addEventListener("drop", e => {
+  $("dropZone").addEventListener("drop", async e => {
     e.preventDefault();
     $("dropZone").classList.remove("drag");
-    handleFiles(e.dataTransfer.files);
+    const entries = await collectDroppedPdfEntries(e.dataTransfer);
+    handleFiles(entries);
   });
 
   initAuth();

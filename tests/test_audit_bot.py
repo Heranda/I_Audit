@@ -1394,6 +1394,39 @@ def test_admin_only_upload_library_and_dynamic_user_admin_management(tmp_path: P
             assert "Additional Admin" in adm_msg.reply_text.call_args.args[0]
             await bot.cmd_remove_user(adm_upd, SimpleNamespace(args=["777888"]))
             assert not access.is_authorized(777888)
+
+            # 9. Folder upload relative_path preserves subfolder tags & avoids filename collisions
+            st_f1, raw_f1 = await asyncio.to_thread(
+                _req, "/api/ingest-pages", "POST",
+                {"X-Telegram-Init-Data": admin_init, "Content-Type": "application/json"},
+                json.dumps({
+                    "filename": "Manual.pdf",
+                    "relative_path": "Bank_KB/Directives/Manual.pdf",
+                    "include_folder_in_title": True,
+                    "file_hash": "hash_dir_1",
+                    "pages": ["FX Directive 2026 Section 1.1"],
+                }).encode(),
+            )
+            st_f2, raw_f2 = await asyncio.to_thread(
+                _req, "/api/ingest-pages", "POST",
+                {"X-Telegram-Init-Data": admin_init, "Content-Type": "application/json"},
+                json.dumps({
+                    "filename": "Manual.pdf",
+                    "relative_path": "Bank_KB/Procedures/Manual.pdf",
+                    "include_folder_in_title": True,
+                    "file_hash": "hash_proc_2",
+                    "pages": ["Branch Cash Procedure Section 2.1"],
+                }).encode(),
+            )
+            assert st_f1 == 200 and st_f2 == 200
+            f1, f2 = json.loads(raw_f1), json.loads(raw_f2)
+            assert f1["filename"] == "Directives__Manual.pdf" and f1["doc_title"].startswith("[Directives]")
+            assert f2["filename"] == "Procedures__Manual.pdf" and f2["doc_title"].startswith("[Procedures]")
+
+            st_dl, raw_dl = await asyncio.to_thread(_req, "/api/docs", "GET", {"X-Telegram-Init-Data": admin_init})
+            assert st_dl == 200
+            hashes = {d["filename"]: d["file_hash"] for d in json.loads(raw_dl)["documents"]}
+            assert hashes["Directives__Manual.pdf"] == "hash_dir_1" and hashes["Procedures__Manual.pdf"] == "hash_proc_2"
         finally:
             server.stop()
 

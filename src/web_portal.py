@@ -235,6 +235,7 @@ class DocsApiHandler(tornado.web.RequestHandler):
                         {
                             "filename": d.filename,
                             "doc_title": d.doc_title,
+                            "file_hash": d.file_hash,
                             "total_pages": d.total_pages,
                             "chunk_count": d.chunk_count,
                             "source_type": d.source_type,
@@ -327,7 +328,23 @@ class IngestPagesHandler(tornado.web.RequestHandler):
             self.finish(json.dumps({"error": "pages must be a non-empty list."}))
             return
 
-        safe_name = sanitize_pdf_filename(raw_filename)
+        relative_path = str(payload.get("relative_path") or "").strip().replace("\\", "/")
+        folder_tag = str(payload.get("folder_tag") or "").strip()
+        include_folder_in_title = bool(payload.get("include_folder_in_title", True))
+
+        # Preserve subfolder context cleanly to avoid name collisions across directories
+        path_parts = [p.strip() for p in relative_path.split("/") if p.strip() and p.strip() not in (".", "..")]
+        subfolders = path_parts[:-1] if len(path_parts) > 1 else []
+        if subfolders:
+            # Drop generic root folder if nested >1 level so e.g. Audit_Root/Procedures/Cash.pdf -> Procedures__Cash.pdf
+            sub_for_name = subfolders[1:] if len(subfolders) > 1 else subfolders
+            prefix = "_".join(sub_for_name)
+            safe_name = sanitize_pdf_filename(f"{prefix}__{raw_filename}")
+            if not folder_tag:
+                folder_tag = " / ".join(s.replace("_", " ").strip() for s in sub_for_name if s.strip())
+        else:
+            safe_name = sanitize_pdf_filename(raw_filename)
+
         custom_title = str(payload.get("custom_title") or payload.get("doc_title") or "").strip()
         meta_title = str(payload.get("meta_title") or "").strip()
         file_hash = str(payload.get("file_hash") or "").strip()
@@ -360,6 +377,12 @@ class IngestPagesHandler(tornado.web.RequestHandler):
             None,
             meta_title,
         )
+        if folder_tag and include_folder_in_title and not custom_title:
+            tag_prefix = f"[{folder_tag}] "
+            if not parsed.doc_title.startswith("["):
+                parsed.doc_title = (tag_prefix + parsed.doc_title)[:160]
+                for ch in parsed.chunks:
+                    ch.doc_title = parsed.doc_title
         await asyncio.to_thread(self.store.ingest_processed_pdf, parsed, "web_portal")
 
         self.logger.info(
