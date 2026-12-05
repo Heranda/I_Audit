@@ -8,26 +8,64 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   <title>Bank Internal Audit — Fiduciary Studio &amp; Mini App</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
-    :root {
+    :root, :root[data-theme="light"] {
       --navy: #0b1f3a;
       --navy-mid: #143258;
       --gold: #b4832c;
-      --gold-soft: rgba(180, 131, 44, 0.14);
+      --gold-soft: rgba(180, 131, 44, 0.13);
+      --gold-text: #8c5d12;
       --emerald: #0f766e;
       --emerald-bg: rgba(15, 118, 110, 0.12);
+      --emerald-text: #0f766e;
       --amber: #b45309;
       --amber-bg: rgba(217, 119, 6, 0.13);
+      --amber-text: #92400e;
       --crimson: #991b1b;
       --crimson-bg: rgba(185, 28, 28, 0.12);
+      --crimson-text: #991b1b;
 
-      --bg: var(--tg-theme-secondary-bg-color, #f4f6f9);
-      --card: var(--tg-theme-bg-color, #ffffff);
-      --surface: rgba(16, 42, 67, 0.045);
-      --text: var(--tg-theme-text-color, #0f172a);
-      --hint: var(--tg-theme-hint-color, #5b6b7f);
-      --border: rgba(100, 116, 139, 0.22);
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --surface: #f8fafc;
+      --text: #0f172a;
+      --hint: #475569;
+      --border: rgba(100, 116, 139, 0.24);
       --shadow: 0 6px 20px rgba(11, 31, 58, 0.06);
+      --sec-title: #143258;
+      --sec-border: #143258;
+      --summary-text: #143258;
+      --annex-heading: #0b1f3a;
+      --btn-primary: #0b1f3a;
       --sidebar-w: 248px;
+    }
+    :root[data-theme="dark"] {
+      --navy: #0b1f3a;
+      --navy-mid: #1e3a5f;
+      --gold: #d4a145;
+      --gold-soft: rgba(212, 161, 69, 0.16);
+      --gold-text: #f3c669;
+      --emerald: #0f766e;
+      --emerald-bg: rgba(20, 184, 166, 0.18);
+      --emerald-text: #5eead4;
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.18);
+      --amber-text: #fcd34d;
+      --crimson: #ef4444;
+      --crimson-bg: rgba(239, 68, 68, 0.18);
+      --crimson-text: #fca5a5;
+
+      --bg: #0b1320;
+      --card: #121d2f;
+      --surface: #18263c;
+      --text: #f1f5f9;
+      --hint: #94a3b8;
+      --border: rgba(148, 163, 184, 0.25);
+      --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      --sec-title: #f3c669;
+      --sec-border: #38bdf8;
+      --summary-text: #f3c669;
+      --annex-heading: #f3c669;
+      --btn-primary: #1d4ed8;
     }
     *, *::before, *::after {
       box-sizing: border-box;
@@ -357,7 +395,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     textarea { min-height: 104px; resize: vertical; line-height: 1.5; }
 
     button {
-      background: var(--navy);
+      background: var(--btn-primary);
       color: #ffffff;
       border: none;
       border-radius: 10px;
@@ -373,8 +411,21 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     button.gold { background: linear-gradient(135deg, #b4832c, #996b1f); color: #ffffff; }
     button.emerald { background: var(--emerald); color: #ffffff; }
     button.ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
-    button.del { background: var(--crimson-bg); color: var(--crimson); border: 1px solid rgba(185, 28, 28, 0.25); padding: 6px 11px; font-size: 12px; }
+    button.del { background: var(--crimson-bg); color: var(--crimson-text); border: 1px solid rgba(239, 68, 68, 0.30); padding: 6px 11px; font-size: 12px; }
     button.sm { padding: 8px 11px; font-size: 12px; border-radius: 8px; }
+    .theme-btn {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
     .hidden { display: none !important; }
 
     .badge-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 11px; }
@@ -386,15 +437,15 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       max-width: 100%;
       overflow-wrap: anywhere;
     }
-    .chip.high { background: var(--crimson-bg); color: var(--crimson); }
-    .chip.medium { background: var(--amber-bg); color: var(--amber); }
-    .chip.low { background: var(--emerald-bg); color: var(--emerald); }
-    .chip.gold { background: var(--gold-soft); color: #926318; }
+    .chip.high { background: var(--crimson-bg); color: var(--crimson-text); }
+    .chip.medium { background: var(--amber-bg); color: var(--amber-text); }
+    .chip.low { background: var(--emerald-bg); color: var(--emerald-text); }
+    .chip.gold { background: var(--gold-soft); color: var(--gold-text); }
     .chip.info { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
 
     .sec-block {
       background: var(--surface);
-      border-left: 3px solid var(--navy-mid);
+      border-left: 3px solid var(--sec-border);
       border-radius: 8px;
       padding: 10px 12px;
       margin-bottom: 9px;
@@ -403,11 +454,11 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     .sec-block.criteria-block { border-left-color: var(--gold); }
     .sec-title {
       font-weight: 800;
-      font-size: 11.5px;
-      color: var(--navy-mid);
-      margin-bottom: 4px;
+      font-size: 12px;
+      color: var(--sec-title);
+      margin-bottom: 5px;
       text-transform: uppercase;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.45px;
     }
     .sec-body {
       white-space: pre-wrap;
@@ -528,7 +579,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     .doc-fn { font-size: 11.5px; color: var(--hint); margin-top: 3px; overflow-wrap: anywhere; word-break: break-word; }
     .doc-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
     details { margin-top: 10px; max-width: 100%; }
-    summary { cursor: pointer; font-weight: 700; color: var(--navy-mid); font-size: 12.5px; }
+    summary { cursor: pointer; font-weight: 700; color: var(--summary-text); font-size: 12.5px; }
     .cite-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -622,7 +673,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           <div class="top-sub">Internal Audit · Compliance · Accountability</div>
         </div>
       </div>
-      <span id="authBadge" class="pill">Connecting...</span>
+      <div class="row" style="gap:6px;flex-wrap:nowrap;">
+        <button id="btnThemeToggle" class="theme-btn" type="button" title="Switch Light / Dark Mode">🌙</button>
+        <span id="authBadge" class="pill">Connecting...</span>
+      </div>
     </header>
 
     <main class="content">
@@ -814,6 +868,34 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   }
   const tgInitData = tg?.initData || "";
 
+  function applyTheme(theme, persist = false) {
+    const t = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    const btn = document.getElementById("btnThemeToggle");
+    if (btn) {
+      btn.textContent = t === "dark" ? "☀️" : "🌙";
+      btn.title = t === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode";
+    }
+    if (persist) {
+      try { localStorage.setItem("bank_audit_theme", t); } catch {}
+    }
+  }
+  (function initTheme() {
+    let saved = "";
+    try { saved = localStorage.getItem("bank_audit_theme") || ""; } catch {}
+    if (saved === "dark" || saved === "light") {
+      applyTheme(saved, false);
+    } else if (tg?.colorScheme === "dark" || window.matchMedia?.("(prefers-color-scheme: dark)")?.matches) {
+      applyTheme("dark", false);
+    } else {
+      applyTheme("light", false);
+    }
+  })();
+  document.getElementById("btnThemeToggle").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") || "light";
+    applyTheme(cur === "dark" ? "light" : "dark", true);
+  });
+
   let session = { authenticated: false, mode: "", user_id: 0, username: "", is_admin: false, can_upload: false };
   let currentReport = null;
   let currentSources = [];
@@ -1004,7 +1086,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   function buildAnnexTableHtml(rep) {
     if (!rep?.annex_columns?.length || !rep?.annex_rows?.length) return "";
-    let h = `<div class="annex-wrap"><div class="row" style="justify-content:space-between;"><b style="color:var(--navy);">📑 ${escapeHtml(rep.annex_title || "Annex Schedule")}</b><span class="chip gold">${rep.annex_rows.length} row(s)</span></div>`;
+    let h = `<div class="annex-wrap"><div class="row" style="justify-content:space-between;"><b style="color:var(--annex-heading);">📑 ${escapeHtml(rep.annex_title || "Annex Schedule")}</b><span class="chip gold">${rep.annex_rows.length} row(s)</span></div>`;
     h += `<div class="table-scroll"><table class="annex-tbl"><thead><tr>`;
     rep.annex_columns.forEach(c => { h += `<th>${escapeHtml(c)}</th>`; });
     h += `</tr></thead><tbody>`;
