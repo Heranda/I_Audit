@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import io
 import json
@@ -14,7 +15,13 @@ import tornado.web
 
 from .audit_engine import AuditEngine, AuditReport, ClarificationRequest
 from .config import Settings
-from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
+from .exporter import (
+    export_issue_tracker_xlsx,
+    export_management_report_docx,
+    export_master_audit_xlsx,
+    export_working_paper_docx,
+    parse_master_audit_xlsx,
+)
 from .mini_app_html import ADMIN_UPLOAD_HTML
 from .pdf_processor import build_processed_pdf_from_pages
 from .security import AccessController, sanitize_doc_filename, sanitize_pdf_filename, verify_telegram_init_data
@@ -116,6 +123,13 @@ def _report_to_dict(report: AuditReport) -> dict[str, Any]:
         "annex_title": report.annex_title,
         "annex_columns": report.annex_columns,
         "annex_rows": report.annex_rows,
+        "audit_area": report.audit_area,
+        "finding_title": report.finding_title,
+        "exposure_etb": report.exposure_etb,
+        "action_owner": report.action_owner,
+        "target_due_date": report.target_due_date,
+        "follow_up_status": report.follow_up_status,
+        "mgmt_response": report.mgmt_response,
     }
 
 
@@ -128,6 +142,10 @@ def _report_from_dict(data: dict[str, Any]) -> AuditReport:
         for r in raw_rows
         if isinstance(r, list) and cols
     ] if isinstance(raw_rows, list) else []
+    try:
+        exp_val = float(data.get("exposure_etb") or 0.0)
+    except Exception:
+        exp_val = 0.0
     return AuditReport(
         condition=str(data.get("condition") or "").strip(),
         criteria=str(data.get("criteria") or "").strip(),
@@ -142,6 +160,13 @@ def _report_from_dict(data: dict[str, Any]) -> AuditReport:
         annex_title=str(data.get("annex_title") or "").strip(),
         annex_columns=cols,
         annex_rows=rows,
+        audit_area=str(data.get("audit_area") or "").strip(),
+        finding_title=str(data.get("finding_title") or "").strip(),
+        exposure_etb=exp_val,
+        action_owner=str(data.get("action_owner") or "").strip(),
+        target_due_date=str(data.get("target_due_date") or "").strip(),
+        follow_up_status=str(data.get("follow_up_status") or "Unrectified").strip(),
+        mgmt_response=str(data.get("mgmt_response") or "").strip(),
     )
 
 
@@ -691,7 +716,7 @@ class MemoApiHandler(tornado.web.RequestHandler):
 
 
 class ExportApiHandler(tornado.web.RequestHandler):
-    """Exports 1 or N findings as .docx or .xlsx (download OR send directly to Telegram chat)."""
+    """Exports 1 or N findings as Working Paper (.docx), 14-Sheet Master Workbook (.xlsx), or Formal Management Report (.docx)."""
 
     def initialize(
         self,
@@ -706,6 +731,7 @@ class ExportApiHandler(tornado.web.RequestHandler):
         self.store = store
         self.logger = logger
         self.access = access
+        self.engine = engine
         self.bot = bot
 
     async def post(self) -> None:
@@ -730,12 +756,40 @@ class ExportApiHandler(tornado.web.RequestHandler):
 
         reports = [_report_from_dict(r) for r in raw_reports if isinstance(r, dict)]
         auditor_label = f"@{auth['username']} (Mini App)"
-        if fmt == "xlsx":
+        raw_meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        meta = {str(k): str(v) for k, v in raw_meta.items() if v is not None}
+
+        if fmt in ("xlsx", "master_xlsx"):
+            data, fname = await asyncio.to_thread(export_master_audit_xlsx, reports, auditor_label, "IA-WP", meta)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            caption = f"📊 14-Sheet Master Audit Workbook ({len(reports)} findings)"
+        elif fmt == "legacy_xlsx":
             data, fname = await asyncio.to_thread(export_issue_tracker_xlsx, reports, auditor_label)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            caption = f"📊 Issue Tracker ({len(reports)} findings)"
+        elif fmt == "mgmt_docx":
+            if self.engine is not None and payload.get("use_llm_summary", True):
+                from .exporter import reports_to_structured_findings
+                sf_list = reports_to_structured_findings(reports)
+                summary_in = [
+                    {"id": sf.finding_id, "area": sf.audit_area, "title": sf.title, "severity": sf.severity, "status": sf.status, "exposure": sf.exposure_etb, "condition": sf.condition}
+                    for sf in sf_list
+                ]
+                narratives = await asyncio.to_thread(self.engine.synthesize_executive_summary, summary_in, meta)
+                for nk, nv in narratives.items():
+                    if nv:
+                        meta[nk] = nv
+            data, fname = await asyncio.to_thread(export_management_report_docx, reports, auditor_label, "IA-RPT", meta)
+            mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            caption = f"📑 Formal Management Audit Report ({len(reports)} findings)"
         else:
             data, fname = await asyncio.to_thread(export_working_paper_docx, reports, auditor_label)
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            caption = (
+                f"📦 Working Paper Batch ({len(reports)} findings)"
+                if len(reports) > 1
+                else "📄 Bank Internal Audit Working Paper"
+            )
 
         send_to_chat = bool(payload.get("send_to_chat", False))
         if send_to_chat:
@@ -744,11 +798,6 @@ class ExportApiHandler(tornado.web.RequestHandler):
 
                 bio = io.BytesIO(data)
                 bio.name = fname
-                caption = (
-                    f"📦 Batch Export ({len(reports)} findings)"
-                    if len(reports) > 1
-                    else "📄 Bank Internal Audit Working Paper"
-                )
                 await self.bot.send_document(
                     chat_id=int(auth["user_id"]),
                     document=InputFile(bio, filename=fname),
@@ -763,6 +812,129 @@ class ExportApiHandler(tornado.web.RequestHandler):
             return
 
         self.set_header("Content-Type", mime)
+        self.set_header("Content-Disposition", f'attachment; filename="{fname}"')
+        self.finish(data)
+
+
+class XlsxToReportHandler(tornado.web.RequestHandler):
+    """Converts an uploaded/edited 14-sheet Master Audit .xlsx into a Formal Management Report (.docx)."""
+
+    def initialize(
+        self,
+        settings: Settings,
+        store: KnowledgeBaseStore,
+        logger: logging.Logger,
+        access: AccessController | None = None,
+        engine: AuditEngine | None = None,
+        bot: Any = None,
+    ) -> None:
+        self.app_settings = settings
+        self.store = store
+        self.logger = logger
+        self.access = access
+        self.engine = engine
+        self.bot = bot
+
+    async def post(self) -> None:
+        auth = _authorize_portal(self, self.app_settings, self.access, "xlsx_to_report")
+        if auth is None:
+            return
+
+        xlsx_bytes: bytes | None = None
+        meta: dict[str, str] = {}
+        use_llm_summary = True
+        send_to_chat = False
+
+        content_type = (self.request.headers.get("Content-Type") or "").lower()
+        if "multipart/form-data" in content_type:
+            files = self.request.files.get("file") or []
+            if not files:
+                self.set_status(HTTPStatus.BAD_REQUEST)
+                self.set_header("Content-Type", "application/json; charset=utf-8")
+                self.finish(json.dumps({"error": "Missing .xlsx file upload."}))
+                return
+            xlsx_bytes = files[0]["body"]
+            for k in ("bank_name", "entity_name", "audit_period", "report_ref"):
+                v = self.get_body_argument(k, default="").strip()
+                if v:
+                    meta[k] = v
+            send_to_chat = self.get_body_argument("send_to_chat", default="false").lower() == "true"
+        else:
+            try:
+                payload: dict[str, Any] = json.loads(self.request.body.decode("utf-8"))
+            except Exception:
+                self.set_status(HTTPStatus.BAD_REQUEST)
+                self.set_header("Content-Type", "application/json; charset=utf-8")
+                self.finish(json.dumps({"error": "Invalid JSON payload."}))
+                return
+            b64 = str(payload.get("content_base64") or "").strip()
+            if not b64:
+                self.set_status(HTTPStatus.BAD_REQUEST)
+                self.set_header("Content-Type", "application/json; charset=utf-8")
+                self.finish(json.dumps({"error": "Missing content_base64 .xlsx payload."}))
+                return
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                xlsx_bytes = base64.b64decode(b64)
+            except Exception:
+                self.set_status(HTTPStatus.BAD_REQUEST)
+                self.set_header("Content-Type", "application/json; charset=utf-8")
+                self.finish(json.dumps({"error": "Invalid base64 Excel data."}))
+                return
+            raw_meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            meta = {str(k): str(v) for k, v in raw_meta.items() if v is not None}
+            use_llm_summary = bool(payload.get("use_llm_summary", True))
+            send_to_chat = bool(payload.get("send_to_chat", False))
+
+        try:
+            findings, xlsx_meta = await asyncio.to_thread(parse_master_audit_xlsx, xlsx_bytes)
+        except Exception as exc:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.set_header("Content-Type", "application/json; charset=utf-8")
+            self.finish(json.dumps({"error": f"Excel parsing failed: {exc}"}))
+            return
+
+        merged_meta = {**xlsx_meta, **meta}
+        auditor_label = merged_meta.get("auditor_label") or f"@{auth['username']} (Mini App)"
+        if self.engine is not None and use_llm_summary:
+            summary_in = [
+                {"id": sf.finding_id, "area": sf.audit_area, "title": sf.title, "severity": sf.severity, "status": sf.status, "exposure": sf.exposure_etb, "condition": sf.condition}
+                for sf in findings
+            ]
+            narratives = await asyncio.to_thread(self.engine.synthesize_executive_summary, summary_in, merged_meta)
+            for nk, nv in narratives.items():
+                if nv:
+                    merged_meta[nk] = nv
+
+        data, fname = await asyncio.to_thread(
+            export_management_report_docx,
+            findings,
+            auditor_label,
+            merged_meta.get("report_ref") or "IA-RPT",
+            merged_meta,
+        )
+
+        if send_to_chat:
+            if self.bot is not None and int(auth["user_id"]) > 0:
+                from telegram import InputFile
+
+                bio = io.BytesIO(data)
+                bio.name = fname
+                await self.bot.send_document(
+                    chat_id=int(auth["user_id"]),
+                    document=InputFile(bio, filename=fname),
+                    caption=f"📑 Formal Management Audit Report ({len(findings)} findings from Excel)",
+                )
+                self.set_header("Content-Type", "application/json; charset=utf-8")
+                self.finish(json.dumps({"ok": True, "sent_to_chat": True, "filename": fname, "finding_count": len(findings)}))
+                return
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.set_header("Content-Type", "application/json; charset=utf-8")
+            self.finish(json.dumps({"error": "Send-to-chat is only available when launched from Telegram."}))
+            return
+
+        self.set_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         self.set_header("Content-Disposition", f'attachment; filename="{fname}"')
         self.finish(data)
 
@@ -796,5 +968,6 @@ def build_web_handlers(
         (r"/api/analyze/?", AnalyzeApiHandler, deps),
         (r"/api/memo/?", MemoApiHandler, deps),
         (r"/api/export/?", ExportApiHandler, deps),
+        (r"/api/xlsx-to-report/?", XlsxToReportHandler, deps),
     ]
 

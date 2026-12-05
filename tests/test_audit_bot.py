@@ -1495,6 +1495,205 @@ def test_multiformat_docx_xlsx_csv_extraction_and_chart_of_accounts_search(tmp_p
     assert any(h.filename == "Updated_Cash_Procedure.docx" for h in hits_sop)
 
 
+def test_three_deliverables_master_14_sheet_xlsx_and_xlsx_to_mgmt_docx(tmp_path: Path) -> None:
+    import base64
+    import urllib.request
+    import tornado.httpserver
+    import tornado.testing
+    import tornado.web
+    from docx import Document
+    from openpyxl import load_workbook
+    from src.audit_engine import AuditReport
+    from src.audit_taxonomy import AUDIT_AREA_SPECS, normalize_audit_area
+    from src.exporter import (
+        export_management_report_docx,
+        export_master_audit_xlsx,
+        export_working_paper_docx,
+        parse_master_audit_xlsx,
+    )
+    from src.security import AccessController
+    from src.web_portal import build_web_handlers
+
+    # 1. Verify deterministic 11-area taxonomy classification
+    assert normalize_audit_area("", "Vault held ETB 8,500,000 above approved cash holding limit of ETB 5,000,000") == "2. Cash Management"
+    assert normalize_audit_area("", "Suspense GL 1045201 aged 45 days unreconciled") == "5. Suspense Account and GL Management"
+    assert normalize_audit_area("", "Expired trade license and missing beneficial owner UBO on corporate KYC file") == "8. KYC and Account Due Diligence"
+    assert normalize_audit_area("", "Import LC# LC-2026-019 expired margin coverage under UCP 600") == "10. Trade Finance (LC, CAD & Guarantees)"
+
+    # 2. Build 3 multi-domain AuditReport findings (including domain Annex rows)
+    r_cash = AuditReport(
+        condition="Vault held ETB 8,500,000 against approved limit of ETB 5,000,000 on 2026-11-18.",
+        criteria="Branch Operations Procedure — Section 3.1: Insured vault limit ETB 5,000,000.",
+        root_cause="• Delayed CIT evacuation.",
+        risk_type="Operational Risk",
+        risk_severity="High — Uninsured excess cash of ETB 3,500,000.",
+        control_gap="Operating Effectiveness Failure — Excess cash not evacuated.",
+        potential_impact="• Financial loss above insurance ceiling.",
+        recommendation="1. Arrange immediate CIT evacuation.\n  ◦ Owner Role: Branch Manager\n  ◦ Target Timeline: 2026-11-25",
+        verification_evidence="☐ CIT slip and updated vault register",
+        audit_area="2. Cash Management",
+        finding_title="Excess Vault Cash Above Insured Limit",
+        exposure_etb=3500000.0,
+        action_owner="Branch Manager",
+        target_due_date="2026-11-25",
+        follow_up_status="Unrectified",
+        mgmt_response="CIT evacuation scheduled.",
+        annex_title="Cash Management Exceptions",
+        annex_columns=["Count / Event Date", "Vault / Till ID", "Custodian / Teller", "Approved Limit (ETB)", "Actual Balance (ETB)", "Variance / Excess (ETB)", "Specific Exception / Control Breach", "Status"],
+        annex_rows=[["2026-11-18", "VAULT-01", "Chief Cashier", "5000000", "8500000", "3500000", "Held ETB 3.5M above insured vault limit", "Unrectified"]],
+    )
+    r_susp = AuditReport(
+        condition="Suspense GL 1045201 had open Dr balance of ETB 125,000 aged 45 days.",
+        criteria="GL Procedure — Clear suspense items within 15 days.",
+        root_cause="• Missing EOD reconciliation.",
+        risk_type="Operational Risk",
+        risk_severity="Medium — Aged suspense misstatement.",
+        control_gap="Operating Effectiveness Failure — Unreconciled GL.",
+        potential_impact="• Financial misstatement.",
+        recommendation="1. Clear aged suspense item.",
+        verification_evidence="☐ Cleared GL voucher",
+        audit_area="5. Suspense Account and GL Management",
+        finding_title="Aged Open Suspense Balance",
+        exposure_etb=125000.0,
+        action_owner="Branch Accountant",
+        target_due_date="2026-12-01",
+        follow_up_status="Rectified",
+        mgmt_response="Cleared via voucher #9912.",
+        annex_title="Suspense Exceptions",
+        annex_columns=["Posting Date", "GL Account No.", "GL Account Name", "Voucher Ref", "Amount (ETB)", "Days Aged", "Specific Exception / Control Breach", "Status"],
+        annex_rows=[["2026-10-04", "1045201", "System Suspense", "VCH-8841", "125000", "45", "Open Dr item aged 45 days", "Rectified"]],
+    )
+
+    # Deliverable 1: Working Paper (.docx) intact
+    wp_bytes, wp_name = export_working_paper_docx([r_cash, r_susp], "@auditor")
+    assert wp_name.endswith(".docx") and len(Document(io.BytesIO(wp_bytes)).tables) >= 2
+
+    # Deliverable 2: 14-sheet Master Audit Workbook (.xlsx) with live formulas & hyperlinks
+    master_bytes, master_name = export_master_audit_xlsx(
+        [r_cash, r_susp],
+        auditor_label="@auditor",
+        metadata={"entity_name": "Bole Main Branch", "audit_period": "Q4 2026"},
+    )
+    assert master_name.endswith(".xlsx")
+    wb = load_workbook(io.BytesIO(master_bytes), data_only=False)
+    expected_sheets = [
+        "01_Executive_Summary",
+        "02_Master_Findings_Register",
+        "03_MAP_Follow_Up_Tracker",
+        *[s.annex_sheet for s in AUDIT_AREA_SPECS],
+    ]
+    assert wb.sheetnames == expected_sheets
+
+    ws_exec = wb["01_Executive_Summary"]
+    assert str(ws_exec["A8"].value).startswith("=COUNTA(")
+    assert "COUNTIFS(" in str(ws_exec["C12"].value)
+    assert "SUMIFS(" in str(ws_exec["I12"].value)
+    assert len(ws_exec._charts) == 1
+
+    ws_reg = wb["02_Master_Findings_Register"]
+    assert ws_reg["A5"].value == "FND-001"
+    assert ws_reg["B5"].value == "2. Cash Management"
+    assert ws_reg["P5"].hyperlink is not None and "05_Annex_2_Cash_Management" in ws_reg["P5"].hyperlink.target
+
+    ws_map = wb["03_MAP_Follow_Up_Tracker"]
+    assert str(ws_map["J5"].value).startswith('=IF(I5="Rectified",0,MAX(0,TODAY()-H5))')
+
+    ws_ax2 = wb["05_Annex_2_Cash_Management"]
+    assert ws_ax2["A5"].value == "FND-001" and ws_ax2["F5"].value == 8500000 and ws_ax2["G5"].value == 3500000
+
+    # Round-trip Excel edit -> parse_master_audit_xlsx -> Deliverable 3: Formal Management Report (.docx)
+    parsed_findings, parsed_meta = parse_master_audit_xlsx(master_bytes)
+    assert len(parsed_findings) == 2
+    assert parsed_meta["entity_name"] == "Bole Main Branch"
+    assert parsed_findings[0].exposure_etb == 3500000.0
+    assert parsed_findings[1].status == "Rectified"
+
+    mgmt_bytes, mgmt_name = export_management_report_docx(parsed_findings, "@auditor", metadata=parsed_meta)
+    assert mgmt_name.endswith(".docx")
+    mdoc = Document(io.BytesIO(mgmt_bytes))
+    all_text = "\n".join(p.text for p in mdoc.paragraphs) + "\n" + "\n".join(
+        c.text for t in mdoc.tables for r in t.rows for c in r.cells
+    )
+    assert "FORMAL INTERNAL AUDIT REPORT" in all_text
+    assert "NEEDS IMPROVEMENT" in all_text
+    assert "Bole Main Branch" in all_text
+    assert "FND-001" in all_text and "FND-002" in all_text
+    assert "ANNEX 2: CASH MANAGEMENT" in all_text
+
+    # 3. Verify /api/export (master_xlsx & mgmt_docx) and /api/xlsx-to-report endpoints
+    kb_dir = tmp_path / "kb_deliv"
+    kb_dir.mkdir()
+    store = KnowledgeBaseStore(db_path=tmp_path / "deliv.db", embedding_client=EmbeddingClient())
+    engine = AuditEngine(store=store, llm=FakeGroundedLLM())
+    logger = setup_logging(tmp_path / "deliv.log")
+    settings = Settings(
+        telegram_bot_token="123:TEST",
+        allowed_user_ids={1001},
+        admin_user_ids={1001},
+        admin_upload_passcode="pass123",
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "deliv.db",
+        log_file=tmp_path / "deliv.log",
+    )
+    access = AccessController(allowed_user_ids={1001}, admin_user_ids={1001}, logger=logger)
+
+    async def _run_api() -> None:
+        app = tornado.web.Application(build_web_handlers(settings, store, logger, access=access, engine=engine))
+        sock, port = tornado.testing.bind_unused_port()
+        server = tornado.httpserver.HTTPServer(app)
+        server.add_sockets([sock])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def _post(path: str, payload: dict):
+                req = urllib.request.Request(
+                    f"{base}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={"X-Admin-Passcode": "pass123", "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.status, resp.read()
+
+            rep_dict = {
+                "condition": r_cash.condition,
+                "criteria": r_cash.criteria,
+                "root_cause": r_cash.root_cause,
+                "risk_type": r_cash.risk_type,
+                "risk_severity": r_cash.risk_severity,
+                "control_gap": r_cash.control_gap,
+                "potential_impact": r_cash.potential_impact,
+                "recommendation": r_cash.recommendation,
+                "verification_evidence": r_cash.verification_evidence,
+                "audit_area": r_cash.audit_area,
+                "finding_title": r_cash.finding_title,
+                "exposure_etb": r_cash.exposure_etb,
+                "action_owner": r_cash.action_owner,
+                "target_due_date": r_cash.target_due_date,
+                "follow_up_status": r_cash.follow_up_status,
+                "mgmt_response": r_cash.mgmt_response,
+                "annex_title": r_cash.annex_title,
+                "annex_columns": r_cash.annex_columns,
+                "annex_rows": r_cash.annex_rows,
+            }
+            st1, body1 = await asyncio.to_thread(_post, "/api/export", {"format": "master_xlsx", "reports": [rep_dict]})
+            assert st1 == 200 and len(load_workbook(io.BytesIO(body1)).sheetnames) == 14
+
+            st2, body2 = await asyncio.to_thread(_post, "/api/export", {"format": "mgmt_docx", "reports": [rep_dict], "use_llm_summary": False})
+            assert st2 == 200 and len(Document(io.BytesIO(body2)).tables) >= 6
+
+            st3, body3 = await asyncio.to_thread(
+                _post,
+                "/api/xlsx-to-report",
+                {"content_base64": base64.b64encode(master_bytes).decode("ascii"), "use_llm_summary": False},
+            )
+            assert st3 == 200 and len(Document(io.BytesIO(body3)).tables) >= 8
+        finally:
+            server.stop()
+
+    asyncio.run(_run_api())
+
+
+
 
 
 

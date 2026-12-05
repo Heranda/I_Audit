@@ -40,7 +40,13 @@ from telegram.ext._utils.webhookhandler import TelegramHandler
 
 from .audit_engine import AuditEngine, AuditReport, ClarificationRequest
 from .config import Settings
-from .exporter import export_issue_tracker_xlsx, export_working_paper_docx
+from .exporter import (
+    export_issue_tracker_xlsx,
+    export_management_report_docx,
+    export_master_audit_xlsx,
+    export_working_paper_docx,
+    reports_to_structured_findings,
+)
 from .pdf_processor import PdfOcrEngine
 from .security import SUPPORTED_DOC_EXTENSIONS, AccessController, sanitize_doc_filename, sanitize_pdf_filename, secure_delete_file
 from .vector_store import KnowledgeBaseStore
@@ -100,15 +106,16 @@ def _export_keyboard(basket_count: int = 0) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton("📄 Working Paper (.docx)", callback_data="export_docx"),
-            InlineKeyboardButton("📊 Issue Tracker (.xlsx)", callback_data="export_xlsx"),
+            InlineKeyboardButton("📊 Master Workbook (.xlsx)", callback_data="export_xlsx"),
         ],
         [
-            InlineKeyboardButton("🔎 Deep-Dive All Books", callback_data="audit_deep"),
+            InlineKeyboardButton("📑 Mgmt Report (.docx)", callback_data="export_mgmt"),
             InlineKeyboardButton("✉️ Management Memo", callback_data="audit_memo"),
         ],
         [
+            InlineKeyboardButton("🔎 Deep-Dive All Books", callback_data="audit_deep"),
             InlineKeyboardButton(
-                f"➕ Add to Batch ({basket_count} saved)",
+                f"➕ Add to Batch ({basket_count})",
                 callback_data="batch_add",
             ),
         ],
@@ -116,9 +123,10 @@ def _export_keyboard(basket_count: int = 0) -> InlineKeyboardMarkup:
     if basket_count >= 1:
         rows.append(
             [
-                InlineKeyboardButton(f"📦 Export Batch .docx ({basket_count})", callback_data="batch_docx"),
-                InlineKeyboardButton(f"📊 Batch Tracker .xlsx ({basket_count})", callback_data="batch_xlsx"),
-                InlineKeyboardButton("🗑️ Clear", callback_data="batch_clear"),
+                InlineKeyboardButton(f"📦 Batch WP ({basket_count})", callback_data="batch_docx"),
+                InlineKeyboardButton(f"📊 Master .xlsx ({basket_count})", callback_data="batch_xlsx"),
+                InlineKeyboardButton(f"📑 Mgmt Rpt ({basket_count})", callback_data="batch_mgmt"),
+                InlineKeyboardButton("🗑️", callback_data="batch_clear"),
             ]
         )
     return InlineKeyboardMarkup(rows)
@@ -1152,14 +1160,34 @@ class AuditTelegramBot:
                 if batch
                 else "📄 Internal Audit Working Paper (.docx)"
             )
-        else:
+        elif fmt == "mgmt":
+            meta: dict[str, str] = {}
+            if isinstance(target, list) and len(target) > 1:
+                sf_list = reports_to_structured_findings(target)
+                summary_in = [
+                    {"id": sf.finding_id, "area": sf.audit_area, "title": sf.title, "severity": sf.severity, "status": sf.status, "exposure": sf.exposure_etb, "condition": sf.condition}
+                    for sf in sf_list
+                ]
+                narratives = await asyncio.to_thread(self.engine.synthesize_executive_summary, summary_in, meta)
+                for nk, nv in narratives.items():
+                    if nv:
+                        meta[nk] = nv
             data_bytes, filename = await asyncio.to_thread(
-                export_issue_tracker_xlsx, target, auditor_label
+                export_management_report_docx, target, auditor_label, "IA-RPT", meta
             )
             caption = (
-                f"📊 Consolidated Audit Issue Tracker ({count} Findings, .xlsx)"
+                f"📑 Formal Consolidated Management Audit Report ({count} Findings, .docx)"
                 if batch
-                else "📊 Internal Audit Issue Tracker (.xlsx)"
+                else "📑 Formal Management Audit Report (.docx)"
+            )
+        else:
+            data_bytes, filename = await asyncio.to_thread(
+                export_master_audit_xlsx, target, auditor_label
+            )
+            caption = (
+                f"📊 14-Sheet Master Audit Workbook ({count} Findings, .xlsx)"
+                if batch
+                else "📊 14-Sheet Master Audit Workbook (.xlsx)"
             )
 
         bio = io.BytesIO(data_bytes)
@@ -1176,12 +1204,18 @@ class AuditTelegramBot:
             return
         await self._send_export(update, "xlsx", batch=False)
 
+    async def cmd_export_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/export_report"):
+            return
+        await self._send_export(update, "mgmt", batch=False)
+
     async def cmd_export_batch(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/export_batch"):
             return
         await self._send_export(update, "docx", batch=True)
         if self._audit_baskets.get(update.effective_user.id if update.effective_user else 0):
             await self._send_export(update, "xlsx", batch=True)
+            await self._send_export(update, "mgmt", batch=True)
 
     async def cmd_clear_batch(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/clear_batch"):
@@ -1204,6 +1238,8 @@ class AuditTelegramBot:
             await self._send_export(update, "docx", batch=False)
         elif query.data == "export_xlsx":
             await self._send_export(update, "xlsx", batch=False)
+        elif query.data == "export_mgmt":
+            await self._send_export(update, "mgmt", batch=False)
 
     async def handle_batch_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -1259,6 +1295,8 @@ class AuditTelegramBot:
             await self._send_export(update, "docx", batch=True)
         elif query.data == "batch_xlsx":
             await self._send_export(update, "xlsx", batch=True)
+        elif query.data == "batch_mgmt":
+            await self._send_export(update, "mgmt", batch=True)
 
 
 async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
@@ -1269,8 +1307,9 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("list_docs", "View indexed procedures, editions & page counts"),
         BotCommand("search", "Keyword search across uploaded policies"),
         BotCommand("export_docx", "Export latest finding as Word Working Paper (.docx)"),
-        BotCommand("export_xlsx", "Export latest finding as Excel Issue Tracker (.xlsx)"),
-        BotCommand("export_batch", "Export all saved batch findings (.docx + .xlsx)"),
+        BotCommand("export_xlsx", "Export latest finding as 14-Sheet Master Workbook (.xlsx)"),
+        BotCommand("export_report", "Export Formal Management Audit Report (.docx)"),
+        BotCommand("export_batch", "Export Batch (Working Paper + Master Excel + Mgmt Report)"),
         BotCommand("clear_batch", "Clear saved findings in your current batch"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
         BotCommand("backfill_vectors", "(Admin) Generate semantic vectors for existing docs"),
@@ -1404,10 +1443,11 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
+    app.add_handler(CommandHandler("export_report", bot_handler.cmd_export_report))
     app.add_handler(CommandHandler("export_batch", bot_handler.cmd_export_batch))
     app.add_handler(CommandHandler("clear_batch", bot_handler.cmd_clear_batch))
-    app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx)$"))
-    app.add_handler(CallbackQueryHandler(bot_handler.handle_batch_callback, pattern="^batch_(add|docx|xlsx|clear)$"))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_export_callback, pattern="^export_(docx|xlsx|mgmt)$"))
+    app.add_handler(CallbackQueryHandler(bot_handler.handle_batch_callback, pattern="^batch_(add|docx|xlsx|mgmt|clear)$"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_clarify_callback, pattern="^clarify:"))
     app.add_handler(CallbackQueryHandler(bot_handler.handle_audit_action_callback, pattern="^audit_(deep|memo)$"))
     app.add_handler(MessageHandler(filters.Document.ALL, bot_handler.handle_pdf_upload))

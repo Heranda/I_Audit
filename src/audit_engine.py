@@ -13,7 +13,14 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
+from .audit_taxonomy import (
+    AUDIT_AREA_SPECS,
+    infer_exposure_etb,
+    normalize_audit_area,
+    normalize_follow_up_status,
+)
 from .llm_client import LLMProvider
 from .vector_store import KnowledgeBaseStore, RetrievedChunk
 
@@ -87,18 +94,33 @@ CRITICAL GROUNDING, CAUSAL LOGIC & ACCURACY RULES:
    "Policy reference not found in uploaded documents."
 8. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
 9. Be concise, objective, factual, and audit-grade.
-10. STRUCTURED ANNEX SCHEDULE EXTRACTION ("annex"):
-   - Whenever the auditor's input contains structured transaction/exception details (such as Dr/Cr accounts, amounts, dates, follow-up status Open/Closed, suspense account serial numbers, branch names, GL types, aging days, approved cash limits, excess cash amounts, loan/account refs, etc.), ALSO extract a clean "annex" object in the JSON:
-     "annex": {
-       "title": "Descriptive Annex Title (e.g. Annex A — Suspense Account Aging Schedule / Annex A — Excess Cash Holding Schedule / Annex A — Dr/Cr Exception Schedule)",
-       "columns": ["Column 1", "Column 2", ...],
-       "rows": [["val1", "val2", ...], ...]
-     }
-   - Tailor the columns specifically to the finding type:
-     • Suspense / GL Aging: ["Serial No.", "Branch", "GL Type / Account", "Dr / Cr", "Amount", "Date", "Aging", "Follow-Up Status"]
-     • Cash Management Excess: ["Branch", "Approved Limit", "Actual Cash", "Excess Cash Amount", "Date", "Follow-Up Status"] (you may compute Excess Cash = Actual - Approved Limit ONLY when both figures are explicitly given)
-     • Dr/Cr / Transfer / Account Exception: ["Ref / Serial", "Branch", "Dr Account", "Cr Account", "Amount", "Date", "Follow-Up Status", "Remarks"]
-   - STRICT ZERO-FABRICATION RULE FOR ANNEX: Only populate values explicitly stated in the auditor's input (or exact arithmetic difference between given Actual & Limit). Use "Not specified" for any column value omitted by the auditor. If the finding has no tabular/transaction schedule data at all, set "annex": null.
+10. STRUCTURED ANNEX SCHEDULE & EXECUTIVE METADATA EXTRACTION:
+   - Classify the finding into EXACTLY ONE of these 11 Audit Areas in "audit_area":
+     1. Ticket Vouching (Transaction Processing)
+     2. Cash Management
+     3. Stock Management (Cheque, CPO, ATM, Passbook)
+     4. Digital Banking Services
+     5. Suspense Account and GL Management
+     6. Revenue (Income) Assurance
+     7. ATM Operation
+     8. KYC and Account Due Diligence
+     9. Credit and Loan Administration
+     10. Trade Finance (LC, CAD & Guarantees)
+     11. Other Findings (IT Access & Branch Governance)
+   - Provide a concise 4–9 word "finding_title", numeric "exposure_etb" (0 if non-monetary), "action_owner" (responsible role), "target_due_date" (YYYY-MM-DD, e.g. +7d High / +21d Medium / +30d Low if not specified), "follow_up_status" ("Rectified" or "Unrectified"), and "mgmt_response" (stated action taken, or "Pending management response & remediation.").
+   - Whenever the auditor's input contains structured transaction/exception details (dates, vouchers, accounts, GLs, Dr/Cr, serial ranges, ATM IDs, limits, balances, aging days, fees, LC/loan refs, user IDs, Open/Closed/Rectified status), ALSO extract a clean "annex" object matching the Audit Area's exact columns (WITHOUT "Finding ID", which is auto-assigned):
+     • Area 1 (Ticket Vouching): ["Tx Date", "Voucher / Ref No.", "Account Number", "Customer / GL Name", "Tx Type", "Amount (ETB)", "Specific Exception / Control Breach", "Status"]
+     • Area 2 (Cash Management): ["Count / Event Date", "Vault / Till ID", "Custodian / Teller", "Approved Limit (ETB)", "Actual Balance (ETB)", "Variance / Excess (ETB)", "Specific Exception / Control Breach", "Status"]
+     • Area 3 (Stock Management): ["Inspection Date", "Instrument Type", "Serial Range", "Qty Affected", "Custodian", "Days Outstanding", "Specific Exception / Control Breach", "Status"]
+     • Area 4 (Digital Banking): ["Tx / Event Date", "Channel", "Customer / Merchant ID", "Reference No.", "Amount (ETB)", "Aging (Days)", "Specific Exception / Control Breach", "Status"]
+     • Area 5 (Suspense & GL): ["Posting Date", "GL Account No.", "GL Account Name", "Voucher Ref", "Amount (ETB)", "Days Aged", "Specific Exception / Control Breach", "Status"]
+     • Area 6 (Revenue Assurance): ["Tx Date", "Service / Product", "Account / Ref No.", "Expected Fee (ETB)", "Charged Fee (ETB)", "Leakage (ETB)", "Specific Exception / Control Breach", "Status"]
+     • Area 7 (ATM Operation): ["Event Date", "ATM Terminal ID", "Location", "Reference / Claim No.", "Amount (ETB)", "Days Open", "Specific Exception / Control Breach", "Status"]
+     • Area 8 (KYC / Due Diligence): ["Account Open / Review Date", "Account Number", "Customer Name", "Risk Rating", "Turnover / Exposure (ETB)", "Missing / Expired Document", "Specific Exception / Control Breach", "Status"]
+     • Area 9 (Credit / Loan): ["Disbursement / Expiry Date", "Loan Account No.", "Borrower Name", "Facility Type", "Loan Exposure (ETB)", "Days Overdue", "Specific Exception / Control Breach", "Status"]
+     • Area 10 (Trade Finance): ["Instrument Date", "LC / Guarantee Ref", "Applicant Name", "Instrument Type", "Amount (ETB)", "Days Past Due", "Specific Exception / Control Breach", "Status"]
+     • Area 11 (Other / IT / Governance): ["Review Date", "System / Area", "User ID / Asset Ref", "Staff / Custodian", "Days Elapsed", "Control Domain", "Specific Exception / Control Breach", "Status"]
+   - STRICT ZERO-FABRICATION RULE FOR ANNEX: Only populate values explicitly stated in the auditor's input (or exact arithmetic difference such as Excess = Actual - Limit, Leakage = Expected - Charged). Use "" for any omitted field. If the finding has no transactional/sample exception details at all, set "annex": null.
 
 FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
 - Use numbered lists (1., 2., 3.) and distinct sub-bullets (• and ◦) inside multi-point sections so the report is crisp and executive-ready:
@@ -109,8 +131,15 @@ FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
   • In "verification_evidence": Use "☐" checklist bullets for each specific document, register, or system report to inspect.
 
 OUTPUT FORMAT RULES:
-Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing these 9 string keys plus optional "annex":
+Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing:
 {
+  "audit_area": "Exact string from the 11 Audit Areas above",
+  "finding_title": "Concise 4-9 word executive title",
+  "exposure_etb": 0,
+  "action_owner": "Responsible Officer / Role",
+  "target_due_date": "YYYY-MM-DD",
+  "follow_up_status": "Unrectified | Rectified",
+  "mgmt_response": "Stated management response or 'Pending management response & remediation.'",
   "condition": "Clear, factual summary of ONLY the issue observed based solely on the auditor's input.",
   "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and exact limits/rules from relevant <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
   "root_cause": "Bulleted underlying control weaknesses, supervision lapses, or process gaps explaining WHY the observed condition occurred.",
@@ -170,6 +199,13 @@ class AuditReport:
     annex_title: str = ""
     annex_columns: list[str] = field(default_factory=list)
     annex_rows: list[list[str]] = field(default_factory=list)
+    audit_area: str = ""
+    finding_title: str = ""
+    exposure_etb: float = 0.0
+    action_owner: str = ""
+    target_due_date: str = ""
+    follow_up_status: str = "Unrectified"
+    mgmt_response: str = ""
 
     def _annex_text_lines(self, max_rows: int | None = None) -> list[str]:
         if not self.annex_columns or not self.annex_rows:
@@ -404,6 +440,49 @@ def _normalize_severity(raw_sev: str) -> str:
     return s
 
 
+def _infer_finding_title(condition: str, area: str) -> str:
+    txt = " ".join((condition or "").split()).strip()
+    if not txt:
+        return re.sub(r"^\d+\.\s*", "", area).strip()
+    first_clause = re.split(r"[.;:\n]", txt)[0].strip()
+    words = first_clause.split()
+    if len(words) > 9:
+        first_clause = " ".join(words[:9])
+    return first_clause[:90]
+
+
+def _infer_action_owner(recommendation: str, area: str) -> str:
+    m = re.search(r"Owner(?:\s*Role)?\s*:\s*([^\n;•◦]+)", recommendation or "", re.IGNORECASE)
+    if m:
+        return m.group(1).strip()[:80]
+    area_owners = {
+        1: "Branch Operations Manager",
+        2: "Branch Manager / Chief Cashier",
+        3: "Branch Operations Manager",
+        4: "Digital Channels Lead",
+        5: "Branch Accountant / Finance",
+        6: "Branch Operations Manager",
+        7: "ATM Custodian Lead",
+        8: "Compliance & KYC Officer",
+        9: "Credit Administration Manager",
+        10: "Trade Operations Manager",
+        11: "IT Security & Branch Manager",
+    }
+    for spec in AUDIT_AREA_SPECS:
+        if spec.name == area:
+            return area_owners.get(spec.index, "Branch / Department Manager")
+    return "Branch / Department Manager"
+
+
+def _infer_due_date(raw_date: str, severity: str) -> str:
+    cleaned = (raw_date or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+        return cleaned
+    sev_low = (severity or "").lower()
+    days = 7 if sev_low.startswith("high") else (30 if sev_low.startswith("low") else 21)
+    return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%d")
+
+
 class AuditEngine:
     """Orchestrates multi-query retrieval, smart clarification, 2-pass verification, and 9-section audit analysis."""
 
@@ -630,6 +709,22 @@ class AuditEngine:
         else:
             criteria = self._verify_grounding_pass(finding, criteria, chunks)
 
+        combined_hint = f"{finding}\n{condition}\n{criteria}"
+        audit_area = normalize_audit_area(parsed.get("audit_area", ""), text_hint=combined_hint)
+        finding_title = (parsed.get("finding_title") or "").strip() or _infer_finding_title(condition, audit_area)
+        exposure_etb = infer_exposure_etb(
+            parsed.get("exposure_etb"),
+            text_hint=f"{finding}\n{condition}",
+            annex_columns=annex_cols,
+            annex_rows=annex_rows,
+        )
+        action_owner = (parsed.get("action_owner") or "").strip() or _infer_action_owner(recommendation, audit_area)
+        target_due_date = _infer_due_date(parsed.get("target_due_date", ""), risk_severity)
+        follow_up_status = normalize_follow_up_status(parsed.get("follow_up_status", ""), text_hint=finding)
+        mgmt_response = (parsed.get("mgmt_response") or "").strip() or (
+            "Remediated and verified during audit." if follow_up_status == "Rectified" else "Pending management response & remediation."
+        )
+
         return AuditReport(
             condition=condition,
             criteria=criteria,
@@ -644,7 +739,54 @@ class AuditEngine:
             annex_title=annex_title,
             annex_columns=annex_cols,
             annex_rows=annex_rows,
+            audit_area=audit_area,
+            finding_title=finding_title,
+            exposure_etb=exposure_etb,
+            action_owner=action_owner,
+            target_due_date=target_due_date,
+            follow_up_status=follow_up_status,
+            mgmt_response=mgmt_response,
         )
+
+    def synthesize_executive_summary(
+        self,
+        findings_data: list[dict[str, object]],
+        metadata: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Generate grounded executive narrative, rating rationale, and conclusion for the Formal Management Report."""
+        meta = metadata or {}
+        if not findings_data:
+            return {"executive_narrative": "", "conclusion_narrative": ""}
+        compact_lines = []
+        for idx, f in enumerate(findings_data[:40], 1):
+            compact_lines.append(
+                f"{idx}. [{f.get('id', f'FND-{idx:03d}')}] ({f.get('area', '')}) {f.get('title', '')} | "
+                f"Severity={f.get('severity', '')} | Status={f.get('status', '')} | Exposure=ETB {f.get('exposure', 0):,} | "
+                f"Condition={str(f.get('condition', ''))[:160]}"
+            )
+        prompt = (
+            f"AUDITED ENTITY: {meta.get('entity_name', 'Head Office & Branch Operations')}\n"
+            f"AUDIT PERIOD: {meta.get('audit_period', 'Current Audit Cycle')}\n"
+            f"FINDINGS:\n" + "\n".join(compact_lines) + "\n\n"
+            "Write a concise, objective C-suite Executive Summary narrative (identifying 3-4 systemic control themes citing exact FND IDs) "
+            "and an Overall Conclusion paragraph strictly grounded in these findings.\n"
+            "Respond ONLY with JSON: {\"executive_narrative\": \"...\", \"conclusion_narrative\": \"...\"}"
+        )
+        try:
+            raw = self.llm.generate(
+                system_prompt="You are a Chief Audit Executive writing an IIA GIAS 2024 Executive Summary strictly from the supplied findings. Never invent new numbers or findings.",
+                user_prompt=prompt,
+                temperature=0.1,
+            )
+            parsed = _extract_raw_json_dict(raw)
+            if parsed:
+                return {
+                    "executive_narrative": str(parsed.get("executive_narrative") or "").strip(),
+                    "conclusion_narrative": str(parsed.get("conclusion_narrative") or "").strip(),
+                }
+        except Exception as exc:
+            self.logger.debug("Executive summary LLM synthesis skipped (%s)", exc)
+        return {"executive_narrative": "", "conclusion_narrative": ""}
 
     def draft_management_memo(self, report: AuditReport) -> str:
         """Convert an AuditReport into a formal Management Audit Observation Memo strictly from verified citations."""

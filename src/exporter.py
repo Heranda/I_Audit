@@ -488,3 +488,12 @@ def export_issue_tracker_xlsx(
     wb.save(buf)
     filename = f"{wp_ref}_Tracker_{len(reports)}_Findings.xlsx" if is_batch else f"{wp_ref}_Tracker.xlsx"
     return buf.getvalue(), filename
+
+
+from .report_builder import (  # noqa: E402,F401
+    export_management_report_docx,
+    export_master_audit_xlsx,
+    parse_master_audit_xlsx,
+    reports_to_structured_findings,
+)
+

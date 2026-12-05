@@ -730,9 +730,11 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           <div id="inlineAnnexContainer" class="hidden"></div>
           <div class="grid-2">
             <button id="btnSingleDocx" class="sm" type="button">📄 Working Paper (.docx)</button>
-            <button id="btnSingleXlsx" class="sm gold" type="button">📊 Issue &amp; Annex (.xlsx)</button>
-            <button id="btnSendSingleDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
+            <button id="btnSingleXlsx" class="sm gold" type="button">📊 Master Workbook (.xlsx)</button>
+            <button id="btnSingleMgmtDocx" class="sm emerald" type="button">📑 Mgmt Report (.docx)</button>
             <button id="btnSendSingleXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
+            <button id="btnSendSingleDocx" class="sm ghost tg-only hidden" type="button">📲 Send WP to Chat</button>
+            <button id="btnSendSingleMgmtDocx" class="sm ghost tg-only hidden" type="button">📲 Send Report to Chat</button>
           </div>
           <details id="sourcesDetails" class="hidden">
             <summary>📚 Verified Book Citations (<span id="sourcesCount">0</span>)</summary>
@@ -765,17 +767,40 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <section id="pane-batch" class="hidden">
         <div class="card card-accent">
           <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-            <div class="card-title" style="margin:0;">📦 Multi-Finding Audit Batch</div>
+            <div class="card-title" style="margin:0;">📦 Multi-Finding Audit Batch &amp; Deliverables</div>
             <button id="btnClearBatch" class="del" type="button">Clear All</button>
           </div>
-          <div class="muted">Combine findings &amp; annex schedules into one Working Paper (.docx) or multi-tab Issue Tracker (.xlsx).</div>
-          <div class="grid-2">
-            <button id="btnBatchDocx" class="sm" type="button">📦 Batch Working Paper</button>
-            <button id="btnBatchXlsx" class="sm gold" type="button">📊 Batch Tracker + Annex</button>
-            <button id="btnSendBatchDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
-            <button id="btnSendBatchXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
+          <div class="muted" style="margin-bottom:8px;">
+            Generate all three automated deliverables from your saved findings: <b>Working Paper (.docx)</b>, <b>14-Sheet Master Workbook (.xlsx)</b>, and <b>Formal Management Audit Report (.docx)</b>.
           </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <input id="metaEntityName" type="text" placeholder="Audited Entity / Branch (e.g. Bole Main Branch)" />
+            <input id="metaAuditPeriod" type="text" placeholder="Audit Period (e.g. Q4 2026 / Oct–Dec 2026)" />
+          </div>
+          <input id="metaBankName" type="text" style="margin-top:7px;" placeholder="Bank / Department Header (optional, default: Commercial Bank — Internal Audit)" />
+          <div class="grid-2">
+            <button id="btnBatchDocx" class="sm" type="button">📦 Working Paper (.docx)</button>
+            <button id="btnBatchXlsx" class="sm gold" type="button">📊 14-Sheet Master (.xlsx)</button>
+            <button id="btnBatchMgmtDocx" class="sm emerald" type="button">📑 Formal Mgmt Report (.docx)</button>
+            <button id="btnSendBatchXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
+            <button id="btnSendBatchDocx" class="sm ghost tg-only hidden" type="button">📲 Send WP to Chat</button>
+            <button id="btnSendBatchMgmtDocx" class="sm ghost tg-only hidden" type="button">📲 Send Report to Chat</button>
+          </div>
+          <div id="batchExportStatus" class="status-toast hidden"></div>
           <div id="batchList" class="muted" style="margin-top:12px;">No findings saved yet. Analyze a finding and tap "➕ Save Batch".</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">📊 → 📑 Convert Edited Master Excel (.xlsx) to Formal Word Report</div>
+          <div class="muted" style="margin-bottom:9px;">
+            Edited the 14-sheet Master Audit Workbook (e.g. updated management responses, owners, due dates, or rectification status)? Upload it here to regenerate the <b>Formal Consolidated Management Audit Report (.docx)</b>.
+          </div>
+          <input id="xlsxToReportInput" type="file" accept=".xlsx,.xlsm" style="display:none" />
+          <div class="grid-2" style="margin-top:4px;">
+            <button id="btnPickXlsxForReport" class="sm emerald" type="button">📤 Upload Master .xlsx → .docx Report</button>
+            <button id="btnSendXlsxReportToChat" class="sm ghost tg-only hidden" type="button">📲 Upload &amp; Send Report to Chat</button>
+          </div>
+          <div id="xlsxToReportStatus" class="status-toast hidden"></div>
         </div>
       </section>
 
@@ -1195,7 +1220,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       badges.appendChild(sp);
     };
     addChip(`Risk: ${sevRaw || "Medium"}`, sevClass);
-    addChip((rep.risk_type || "").split("\n")[0].slice(0, 48), "gold");
+    if (rep.audit_area) addChip(`🏛️ ${rep.audit_area}`, "info");
+    if (Number(rep.exposure_etb) > 0) addChip(`ETB ${Number(rep.exposure_etb).toLocaleString()}`, "gold");
+    addChip((rep.risk_type || "").split("\n")[0].slice(0, 40), "gold");
     if (rep.annex_rows?.length) addChip(`📑 Annex: ${rep.annex_rows.length} row(s)`, "info");
 
     const container = $("reportSections");
@@ -1240,7 +1267,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       const wrap = document.createElement("div");
       wrap.style.marginTop = "12px";
       wrap.innerHTML = buildAnnexTableHtml(rep) + `<div class="grid-2" style="margin-top:7px;"><button class="sm gold ax-xlsx" data-i="${idx}">📊 Export Annex (.xlsx)</button><button class="sm ax-docx" data-i="${idx}">📄 Working Paper (.docx)</button></div>`;
-      wrap.querySelector(".ax-xlsx").addEventListener("click", () => doExport([rep], "xlsx", false));
+      wrap.querySelector(".ax-xlsx").addEventListener("click", () => doExport([rep], "master_xlsx", false));
       wrap.querySelector(".ax-docx").addEventListener("click", () => doExport([rep], "docx", false));
       box.appendChild(wrap);
     });
@@ -1286,43 +1313,71 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     setTimeout(() => { $("btnCopyMemo").textContent = "Copy"; }, 1200);
   });
 
+  function getExportMetadata() {
+    const meta = {};
+    const ent = ($("metaEntityName")?.value || "").trim();
+    const per = ($("metaAuditPeriod")?.value || "").trim();
+    const bnk = ($("metaBankName")?.value || "").trim();
+    if (ent) meta.entity_name = ent;
+    if (per) meta.audit_period = per;
+    if (bnk) meta.bank_name = bnk;
+    return meta;
+  }
+
   async function doExport(reports, format, sendToChat) {
     if (!reports.length) { alert("No findings to export."); return; }
-    const resp = await fetch("/api/export", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ format, reports, send_to_chat: sendToChat }),
-    });
-    if (sendToChat) {
-      const data = await resp.json();
-      if (!resp.ok) alert(data.error || "Failed to send to chat");
-      else if (tg?.showAlert) tg.showAlert(`Sent ${data.filename} to your Telegram chat!`);
-      else alert(`Sent ${data.filename} to your Telegram chat!`);
-      return;
+    const toast = $("batchExportStatus");
+    if (format === "mgmt_docx" && toast && !$("pane-batch").classList.contains("hidden")) {
+      toast.textContent = "⏳ Building Formal Management Audit Report (.docx)...";
+      toast.classList.remove("hidden");
     }
-    if (!resp.ok) {
-      const data = await resp.json().catch(() => ({}));
-      alert(data.error || "Export failed");
-      return;
+    try {
+      const resp = await fetch("/api/export", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          format,
+          reports,
+          send_to_chat: sendToChat,
+          metadata: getExportMetadata(),
+        }),
+      });
+      if (sendToChat) {
+        const data = await resp.json();
+        if (!resp.ok) alert(data.error || "Failed to send to chat");
+        else if (tg?.showAlert) tg.showAlert(`Sent ${data.filename} to your Telegram chat!`);
+        else alert(`Sent ${data.filename} to your Telegram chat!`);
+        return;
+      }
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        alert(data.error || "Export failed");
+        return;
+      }
+      const blob = await resp.blob();
+      const disp = resp.headers.get("Content-Disposition") || "";
+      const m = disp.match(/filename="([^"]+)"/);
+      const extFallback = format.includes("xlsx") ? "xlsx" : "docx";
+      const fname = m ? m[1] : `Audit_Export.${extFallback}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      if (toast) toast.classList.add("hidden");
     }
-    const blob = await resp.blob();
-    const disp = resp.headers.get("Content-Disposition") || "";
-    const m = disp.match(/filename="([^"]+)"/);
-    const fname = m ? m[1] : `Audit_Export.${format}`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fname;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
   }
 
   $("btnSingleDocx").addEventListener("click", () => currentReport && doExport([currentReport], "docx", false));
-  $("btnSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "xlsx", false));
+  $("btnSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "master_xlsx", false));
+  $("btnSingleMgmtDocx").addEventListener("click", () => currentReport && doExport([currentReport], "mgmt_docx", false));
   $("btnSendSingleDocx").addEventListener("click", () => currentReport && doExport([currentReport], "docx", true));
-  $("btnSendSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "xlsx", true));
+  $("btnSendSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "master_xlsx", true));
+  $("btnSendSingleMgmtDocx").addEventListener("click", () => currentReport && doExport([currentReport], "mgmt_docx", true));
 
   // -------- TAB 3: BATCH TRACKER --------
   function renderBatch() {
@@ -1358,9 +1413,74 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   $("btnClearBatch").addEventListener("click", () => saveBatch([]));
   $("btnBatchDocx").addEventListener("click", () => doExport(loadBatch(), "docx", false));
-  $("btnBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "xlsx", false));
+  $("btnBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "master_xlsx", false));
+  $("btnBatchMgmtDocx").addEventListener("click", () => doExport(loadBatch(), "mgmt_docx", false));
   $("btnSendBatchDocx").addEventListener("click", () => doExport(loadBatch(), "docx", true));
-  $("btnSendBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "xlsx", true));
+  $("btnSendBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "master_xlsx", true));
+  $("btnSendBatchMgmtDocx").addEventListener("click", () => doExport(loadBatch(), "mgmt_docx", true));
+
+  let pendingXlsxSendToChat = false;
+  $("btnPickXlsxForReport").addEventListener("click", () => {
+    pendingXlsxSendToChat = false;
+    $("xlsxToReportInput").value = "";
+    $("xlsxToReportInput").click();
+  });
+  $("btnSendXlsxReportToChat").addEventListener("click", () => {
+    pendingXlsxSendToChat = true;
+    $("xlsxToReportInput").value = "";
+    $("xlsxToReportInput").click();
+  });
+  $("xlsxToReportInput").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const status = $("xlsxToReportStatus");
+    status.textContent = `⏳ Parsing ${file.name} and generating Formal Management Report (.docx)...`;
+    status.classList.remove("hidden");
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      }
+      const b64 = btoa(bin);
+      const resp = await fetch("/api/xlsx-to-report", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          filename: file.name,
+          content_base64: b64,
+          metadata: getExportMetadata(),
+          send_to_chat: pendingXlsxSendToChat,
+        }),
+      });
+      if (pendingXlsxSendToChat) {
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Conversion failed");
+        status.textContent = `✅ Sent ${data.filename} (${data.finding_count} findings) to Telegram chat!`;
+        return;
+      }
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || "Conversion failed");
+      }
+      const blob = await resp.blob();
+      const disp = resp.headers.get("Content-Disposition") || "";
+      const m = disp.match(/filename="([^"]+)"/);
+      const fname = m ? m[1] : "Formal_Management_Audit_Report.docx";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      status.textContent = `✅ Generated & downloaded ${fname}`;
+    } catch (err) {
+      status.textContent = `❌ ${err.message}`;
+    }
+  });
 
   // -------- TAB 4: BROWSER OCR UPLOADER & LIBRARY --------
   function log(msg) {
