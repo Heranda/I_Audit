@@ -1,4 +1,4 @@
-"""Free-tier LLM client supporting Google Gemini, Groq, and local Ollama."""
+"""Free-tier LLM client supporting Google Gemini, Groq, Local Ollama, and automatic Main+Fallback failover."""
 
 from __future__ import annotations
 
@@ -22,12 +22,14 @@ class GeminiLLMClient:
         api_key: str,
         model: str = "gemini-3.8-flash",
         logger: logging.Logger | None = None,
+        max_retries: int = 2,
     ) -> None:
         from google import genai
 
         self.client = genai.Client(api_key=api_key)
         self.model = model
         self.logger = logger or logging.getLogger("bank_audit_bot")
+        self.max_retries = max_retries
 
     def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
         from google.genai import types
@@ -52,9 +54,15 @@ class GeminiLLMClient:
             except Exception as exc:
                 msg = str(exc).lower()
                 is_transient = "429" in msg or "quota" in msg or "rate" in msg or "503" in msg or "resource_exhausted" in msg
-                if is_transient and attempt <= 3:
-                    wait_s = min(2 ** attempt, 12)
-                    self.logger.warning("Gemini transient limit (attempt %d/3), retrying in %ds: %s", attempt, wait_s, exc)
+                if is_transient and attempt <= self.max_retries:
+                    wait_s = min(2 ** attempt, 6)
+                    self.logger.warning(
+                        "Gemini transient limit (attempt %d/%d), retrying in %ds: %s",
+                        attempt,
+                        self.max_retries,
+                        wait_s,
+                        exc,
+                    )
                     time.sleep(wait_s)
                     continue
                 raise
@@ -69,12 +77,14 @@ class OpenAICompatibleLLMClient:
         base_url: str,
         model: str,
         logger: logging.Logger | None = None,
+        max_retries: int = 2,
     ) -> None:
         from openai import OpenAI
 
         self.client = OpenAI(api_key=api_key or "ollama", base_url=base_url)
         self.model = model
         self.logger = logger or logging.getLogger("bank_audit_bot")
+        self.max_retries = max_retries
 
     def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
         attempt = 0
@@ -97,34 +107,110 @@ class OpenAICompatibleLLMClient:
             except Exception as exc:
                 msg = str(exc).lower()
                 is_transient = "429" in msg or "rate" in msg or "503" in msg or "timeout" in msg
-                if is_transient and attempt <= 3:
-                    wait_s = min(2 ** attempt, 12)
-                    self.logger.warning("LLM transient error (attempt %d/3), retrying in %ds: %s", attempt, wait_s, exc)
+                if is_transient and attempt <= self.max_retries:
+                    wait_s = min(2 ** attempt, 6)
+                    self.logger.warning(
+                        "LLM transient error (attempt %d/%d), retrying in %ds: %s",
+                        attempt,
+                        self.max_retries,
+                        wait_s,
+                        exc,
+                    )
                     time.sleep(wait_s)
                     continue
                 raise
 
 
+class FallbackLLMClient:
+    """Calls primary LLM first; automatically fails over to secondary LLM on rate limits or outages."""
+
+    def __init__(
+        self,
+        primary: LLMProvider,
+        fallback: LLMProvider,
+        primary_name: str = "primary",
+        fallback_name: str = "fallback",
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.primary = primary
+        self.fallback = fallback
+        self.primary_name = primary_name
+        self.fallback_name = fallback_name
+        self.logger = logger or logging.getLogger("bank_audit_bot")
+
+    def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+        try:
+            return self.primary.generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "Primary LLM (%s) failed/rate-limited (%s); failing over to %s",
+                self.primary_name,
+                exc,
+                self.fallback_name,
+            )
+            return self.fallback.generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+            )
+
+
+def _has_real_key(val: str, placeholder: str) -> bool:
+    v = (val or "").strip()
+    return bool(v and v != placeholder)
+
+
 def build_llm_client(settings: Settings, logger: logging.Logger | None = None) -> LLMProvider:
+    log = logger or logging.getLogger("bank_audit_bot")
     provider = settings.llm_provider.lower()
+    has_gemini = _has_real_key(settings.gemini_api_key, "your_gemini_api_key_here")
+    has_groq = _has_real_key(settings.groq_api_key, "your_groq_api_key_here")
+
     if provider == "gemini":
-        return GeminiLLMClient(
+        gem = GeminiLLMClient(
             api_key=settings.gemini_api_key,
             model=settings.gemini_chat_model,
-            logger=logger,
+            logger=log,
+            max_retries=1 if has_groq else 3,
         )
+        if has_groq:
+            groq = OpenAICompatibleLLMClient(
+                api_key=settings.groq_api_key,
+                base_url="https://api.groq.com/openai/v1",
+                model=settings.groq_chat_model,
+                logger=log,
+            )
+            log.info("LLM configured: Gemini (%s) primary + Groq (%s) automatic fallback", settings.gemini_chat_model, settings.groq_chat_model)
+            return FallbackLLMClient(gem, groq, "gemini", "groq", logger=log)
+        return gem
+
     if provider == "groq":
-        return OpenAICompatibleLLMClient(
+        groq = OpenAICompatibleLLMClient(
             api_key=settings.groq_api_key,
             base_url="https://api.groq.com/openai/v1",
             model=settings.groq_chat_model,
-            logger=logger,
+            logger=log,
+            max_retries=1 if has_gemini else 3,
         )
+        if has_gemini:
+            gem = GeminiLLMClient(
+                api_key=settings.gemini_api_key,
+                model=settings.gemini_chat_model,
+                logger=log,
+            )
+            log.info("LLM configured: Groq (%s) primary + Gemini (%s) automatic fallback", settings.groq_chat_model, settings.gemini_chat_model)
+            return FallbackLLMClient(groq, gem, "groq", "gemini", logger=log)
+        return groq
+
     if provider == "ollama":
         return OpenAICompatibleLLMClient(
             api_key="ollama",
             base_url=settings.ollama_base_url,
             model=settings.ollama_chat_model,
-            logger=logger,
+            logger=log,
         )
     raise ValueError(f"Unsupported LLM provider: {settings.llm_provider}")

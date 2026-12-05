@@ -483,6 +483,30 @@ class AuditTelegramBot:
                 parse_mode=ParseMode.HTML,
             )
 
+    async def cmd_backfill_vectors(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/backfill_vectors", admin=True):
+            return
+        if not update.effective_message:
+            return
+        if not self.store.embedding_client.is_semantic_enabled:
+            await update.effective_message.reply_text(
+                "⚠️ <code>GEMINI_API_KEY</code> is not configured, so semantic vectors are disabled (lexical BM25+TF-IDF is active).",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        status_msg = await update.effective_message.reply_text(
+            "⚡ Generating Gemini semantic vectors for existing chunks (safe batching)..."
+        )
+        res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 2000)
+        await status_msg.edit_text(
+            f"⚡ <b>Semantic Vector Indexing</b>\n"
+            f"• Status: <code>{html.escape(str(res.get('status')))}</code>\n"
+            f"• Newly vectorized chunks: <b>{res.get('updated', 0)}</b>\n"
+            f"• Remaining without vectors: <b>{res.get('remaining', 0)}</b>",
+            parse_mode=ParseMode.HTML,
+        )
+
     async def _run_pdf_ingestion_job(
         self,
         safe_name: str,
@@ -1011,6 +1035,7 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("export_batch", "Export all saved batch findings (.docx + .xlsx)"),
         BotCommand("clear_batch", "Clear saved findings in your current batch"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
+        BotCommand("backfill_vectors", "(Admin) Generate semantic vectors for existing docs"),
         BotCommand("delete_doc", "(Admin) Remove an indexed document"),
         BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
     ]
@@ -1120,6 +1145,7 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("search", bot_handler.cmd_search))
     app.add_handler(CommandHandler("reload", bot_handler.cmd_reload))
     app.add_handler(CommandHandler("rename_doc", bot_handler.cmd_rename_doc))
+    app.add_handler(CommandHandler("backfill_vectors", bot_handler.cmd_backfill_vectors))
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))

@@ -965,6 +965,76 @@ def test_multi_finding_batch_working_paper_and_row_tracker(tmp_path: Path) -> No
     assert skip_engine.check_clarification("RTGS transfer processed without customer signature") is None
 
 
+def test_dual_llm_fallback_and_embedding_quota_circuit_breaker(tmp_path: Path) -> None:
+    import numpy as np
+    from src.llm_client import FallbackLLMClient, LLMProvider, build_llm_client
+
+    class _RateLimitedPrimary(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED quota limit")
+
+    class _HealthyFallback(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            return "FALLBACK_OK"
+
+    client = FallbackLLMClient(_RateLimitedPrimary(), _HealthyFallback(), "gemini", "groq")
+    assert client.generate("sys", "usr") == "FALLBACK_OK"
+
+    # build_llm_client wires FallbackLLMClient when both keys are present
+    s = Settings(
+        telegram_bot_token="tok",
+        llm_provider="gemini",
+        gemini_api_key="gem-test-key",
+        groq_api_key="groq-test-key",
+    )
+    built = build_llm_client(s)
+    assert isinstance(built, FallbackLLMClient)
+    assert built.primary_name == "gemini" and built.fallback_name == "groq"
+
+    # Embedding client caches query vectors and opens 60s circuit breaker on 429 without crashing search
+    emb = EmbeddingClient()
+    call_counter = {"n": 0}
+
+    class _FakeEmbClient:
+        pass
+
+    emb._client = _FakeEmbClient()
+
+    def _fake_embed_batch(texts, task_type, batch_size=64, max_retries=2):
+        call_counter["n"] += 1
+        if "quota_trigger" in texts[0]:
+            emb._trip_cooldown(60.0)
+            return None
+        v = np.ones(8, dtype=np.float32)
+        v /= np.linalg.norm(v)
+        return [v for _ in texts]
+
+    emb._embed_batch = _fake_embed_batch  # type: ignore[method-assign]
+    v1 = emb.embed_query("teller cash shortage")
+    v2 = emb.embed_query("teller cash shortage")  # cached!
+    assert v1 is not None and v2 is not None
+    assert call_counter["n"] == 1
+
+    # Trigger 429 cooldown -> next call skips API cleanly without crashing
+    assert emb.embed_query("quota_trigger") is None
+    assert emb._in_cooldown() is True
+    assert emb.embed_query("new query during cooldown") is None
+
+    # Verify backfill_missing_embeddings works cleanly on partial vectors
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+    store_lex = KnowledgeBaseStore(db_path=tmp_path / "bf.db", embedding_client=EmbeddingClient())
+    store_lex.sync_directory(kb_dir)
+    emb._cooldown_until = 0.0
+    store_lex.embedding_client = emb
+    bf = store_lex.backfill_missing_embeddings()
+    assert bf["updated"] > 0 and bf["remaining"] == 0 and bf["status"] == "complete"
+    hits = store_lex.search("teller cash limit overnight", top_k=3)
+    assert hits and hits[0].semantic_score > 0
+
+
+
 
 
 

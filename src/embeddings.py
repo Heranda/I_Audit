@@ -1,9 +1,11 @@
-"""Free-tier embedding client (Google Gemini Embeddings with clean local fallback)."""
+"""Free-tier embedding client (Google Gemini Embeddings with query cache, quota circuit-breaker, and lexical fallback)."""
 
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from collections import OrderedDict
 from typing import Sequence
 import numpy as np
 
@@ -16,7 +18,7 @@ def _l2_normalize(vec: np.ndarray) -> np.ndarray:
 
 
 class EmbeddingClient:
-    """Generates normalized float32 embeddings via Gemini Free Tier when configured."""
+    """Generates normalized float32 embeddings via Gemini Free Tier with automatic quota protection."""
 
     def __init__(
         self,
@@ -30,6 +32,9 @@ class EmbeddingClient:
         self.output_dim = output_dim
         self.logger = logger or logging.getLogger("bank_audit_bot")
         self._client = None
+        self._lock = threading.RLock()
+        self._query_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._cooldown_until: float = 0.0
 
         if self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here":
             try:
@@ -47,24 +52,52 @@ class EmbeddingClient:
     def active_model_label(self) -> str:
         return f"gemini:{self.embed_model}:{self.output_dim}" if self.is_semantic_enabled else "local:bm25-tfidf"
 
-    def embed_documents(self, texts: Sequence[str], batch_size: int = 32) -> list[np.ndarray] | None:
-        """Embed document chunks in batches. Returns None if semantic embeddings are disabled."""
-        if not self._client or not texts:
+    def _in_cooldown(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self._cooldown_until
+
+    def _trip_cooldown(self, seconds: float = 60.0) -> None:
+        with self._lock:
+            self._cooldown_until = time.monotonic() + seconds
+
+    def embed_documents(self, texts: Sequence[str], batch_size: int = 64) -> list[np.ndarray] | None:
+        """Embed document chunks in large batches. Returns None cleanly on quota limit so ingestion never fails."""
+        if not self._client or not texts or self._in_cooldown():
             return None
-        return self._embed_batch(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=batch_size)
+        return self._embed_batch(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=batch_size, max_retries=2)
 
     def embed_query(self, query: str) -> np.ndarray | None:
-        """Embed a single search query. Returns None if semantic embeddings are disabled."""
-        if not self._client or not query.strip():
+        """Embed a single search query with in-memory LRU caching & quota circuit-breaker."""
+        cleaned = query.strip()
+        if not self._client or not cleaned:
             return None
-        res = self._embed_batch([query], task_type="RETRIEVAL_QUERY", batch_size=1)
-        return res[0] if res else None
+
+        cache_key = cleaned.lower()
+        with self._lock:
+            if cache_key in self._query_cache:
+                self._query_cache.move_to_end(cache_key)
+                return self._query_cache[cache_key]
+
+        if self._in_cooldown():
+            return None
+
+        res = self._embed_batch([cleaned], task_type="RETRIEVAL_QUERY", batch_size=1, max_retries=1)
+        if not res:
+            return None
+
+        vec = res[0]
+        with self._lock:
+            self._query_cache[cache_key] = vec
+            if len(self._query_cache) > 256:
+                self._query_cache.popitem(last=False)
+        return vec
 
     def _embed_batch(
         self,
         texts: Sequence[str],
         task_type: str,
-        batch_size: int = 32,
+        batch_size: int = 64,
+        max_retries: int = 2,
     ) -> list[np.ndarray] | None:
         from google.genai import types
 
@@ -94,20 +127,27 @@ class EmbeddingClient:
                 except Exception as exc:
                     msg = str(exc).lower()
                     is_rate_limit = "429" in msg or "quota" in msg or "rate" in msg or "resource_exhausted" in msg
-                    if is_rate_limit and attempt <= 4:
-                        wait_s = min(2 ** attempt, 16)
+                    if is_rate_limit and attempt <= max_retries:
+                        wait_s = min(2 ** attempt, 4)
                         self.logger.warning(
-                            "Embedding rate limit hit (attempt %d/4); retrying in %ds...",
+                            "Embedding rate limit hit (attempt %d/%d); retrying in %ds...",
                             attempt,
+                            max_retries,
                             wait_s,
                         )
                         time.sleep(wait_s)
                         continue
-                    self.logger.error("Embedding API error (falling back to lexical retrieval): %s", exc)
+                    if is_rate_limit:
+                        self.logger.warning(
+                            "Gemini embedding free-tier limit reached; falling back to BM25+TF-IDF for 60s (%s)",
+                            exc,
+                        )
+                        self._trip_cooldown(60.0)
+                    else:
+                        self.logger.error("Embedding API error (falling back to lexical retrieval): %s", exc)
                     return None
 
-            # Gentle pacing for free-tier RPM limits during large PDF ingestion
             if start + batch_size < total:
-                time.sleep(0.25)
+                time.sleep(0.35)
 
         return vectors

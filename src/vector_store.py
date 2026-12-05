@@ -775,13 +775,26 @@ class KnowledgeBaseStore:
         used_semantic_vectors = False
 
         if self.embedding_client.is_semantic_enabled:
-            has_all_vecs = all(r["embedding"] is not None for r in decrypted_rows)
-            if has_all_vecs:
+            vec_indices = [i for i, r in enumerate(decrypted_rows) if r["embedding"] is not None]
+            if vec_indices:
                 q_vec = self.embedding_client.embed_query(query)
                 if q_vec is not None:
-                    mat = np.vstack([np.frombuffer(r["embedding"], dtype=np.float32) for r in decrypted_rows])
-                    if mat.shape[1] == q_vec.shape[0]:
-                        semantic_raw = mat @ q_vec
+                    dim = int(q_vec.shape[0])
+                    valid_idx: list[int] = []
+                    vecs: list[np.ndarray] = []
+                    for i in vec_indices:
+                        arr = np.frombuffer(decrypted_rows[i]["embedding"], dtype=np.float32)
+                        if arr.shape[0] == dim:
+                            valid_idx.append(i)
+                            vecs.append(arr)
+                    if vecs:
+                        mat = np.vstack(vecs)
+                        sims = mat @ q_vec
+                        # Blend TF-IDF for any chunks not yet vectorized
+                        if len(valid_idx) < n_chunks:
+                            semantic_raw = self._local_tfidf_cosine(query_tokens, corpus_tokens)
+                        for pos, orig_i in enumerate(valid_idx):
+                            semantic_raw[orig_i] = float(sims[pos])
                         used_semantic_vectors = True
 
         if not used_semantic_vectors:
@@ -899,6 +912,69 @@ class KnowledgeBaseStore:
                 )
 
         return stitched[: min(top_k + 3, 14)]
+
+    def backfill_missing_embeddings(self, max_chunks: int = 2000) -> dict[str, Any]:
+        """Generate semantic vectors for existing chunks that lack them without re-uploading PDFs."""
+        if not self.embedding_client.is_semantic_enabled:
+            return {"updated": 0, "remaining": 0, "status": "gemini_disabled"}
+
+        rows = self._fetch_all_chunks_for_search()
+        missing = [r for r in rows if r["embedding"] is None]
+        if not missing:
+            return {"updated": 0, "remaining": 0, "status": "complete"}
+
+        target = missing[:max_chunks]
+        updated = 0
+        chunk_batch = 64
+
+        for start in range(0, len(target), chunk_batch):
+            batch = target[start : start + chunk_batch]
+            texts = [
+                f"Document: {r['doc_title']}\nSection: {r['section_heading']}\nPage: {r['page_number']}\n{r['content']}"
+                for r in batch
+            ]
+            vecs = self.embedding_client.embed_documents(texts, batch_size=chunk_batch)
+            if vecs is None:
+                self.invalidate_cache()
+                return {
+                    "updated": updated,
+                    "remaining": len(missing) - updated,
+                    "status": "quota_paused",
+                }
+
+            if self.is_supabase:
+                for row, vec in zip(batch, vecs):
+                    emb_b64 = base64.b64encode(vec.tobytes()).decode("ascii")
+                    self._sb_request(
+                        "PATCH",
+                        "chunks",
+                        params={"chunk_id": f"eq.{row['chunk_id']}"},
+                        json_body={"embedding_b64": emb_b64},
+                    )
+            else:
+                p1, p2 = self._ph(), self._ph()
+                with self._connect() as conn:
+                    for row, vec in zip(batch, vecs):
+                        conn.execute(
+                            f"UPDATE chunks SET embedding = {p1} WHERE chunk_id = {p2}",
+                            (vec.tobytes(), row["chunk_id"]),
+                        )
+                    conn.commit()
+            updated += len(batch)
+
+        if self.is_supabase:
+            self._set_meta(None, "embed_model", self.embedding_client.active_model_label)
+        else:
+            with self._connect() as conn:
+                self._set_meta(conn, "embed_model", self.embedding_client.active_model_label)
+                conn.commit()
+        self.invalidate_cache()
+        remaining = len(missing) - updated
+        return {
+            "updated": updated,
+            "remaining": remaining,
+            "status": "complete" if remaining == 0 else "partial",
+        }
 
     @staticmethod
     def _local_tfidf_cosine(

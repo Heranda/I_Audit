@@ -214,6 +214,30 @@ class IngestPagesHandler(tornado.web.RequestHandler):
         )
 
 
+class BackfillVectorsHandler(tornado.web.RequestHandler):
+    """Generates Gemini semantic vectors for already-indexed chunks missing embeddings."""
+
+    def initialize(
+        self,
+        settings: Settings,
+        store: KnowledgeBaseStore,
+        logger: logging.Logger,
+    ) -> None:
+        self.app_settings = settings
+        self.store = store
+        self.logger = logger
+
+    def set_default_headers(self) -> None:
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+
+    async def post(self) -> None:
+        if not _check_passcode(self, self.app_settings.admin_upload_passcode):
+            return
+        res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 2000)
+        self.logger.info("WEB_PORTAL | BACKFILL_VECTORS | %s", res)
+        self.finish(json.dumps(res))
+
+
 def build_web_handlers(
     settings: Settings,
     store: KnowledgeBaseStore,
@@ -226,6 +250,7 @@ def build_web_handlers(
         (r"/admin-upload/?", AdminUploadPageHandler),
         (r"/api/docs/?", DocsApiHandler, deps),
         (r"/api/ingest-pages/?", IngestPagesHandler, deps),
+        (r"/api/backfill-vectors/?", BackfillVectorsHandler, deps),
     ]
 
 
@@ -271,6 +296,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     <div class="row">
       <input id="passcode" type="password" placeholder="Enter Admin Upload Passcode" autocomplete="off" />
       <button id="btnLoadDocs" class="sec" type="button">Unlock &amp; Load Indexed Docs</button>
+      <button id="btnBackfill" type="button" title="Generate Gemini semantic vectors for already-uploaded chunks">⚡ Index Semantic Vectors</button>
     </div>
 
     <div class="row" style="margin-top:10px;">
@@ -308,6 +334,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   const logBox = document.getElementById("logBox");
   const docsArea = document.getElementById("docsArea");
   const btnLoad = document.getElementById("btnLoadDocs");
+  const btnBackfill = document.getElementById("btnBackfill");
 
   let ocrWorker = null;
 
@@ -496,6 +523,22 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   }
 
   btnLoad.addEventListener("click", loadDocs);
+  btnBackfill.addEventListener("click", async () => {
+    const pass = passEl.value.trim();
+    if (!pass) { alert("Please enter the Admin Upload Passcode first."); return; }
+    btnBackfill.disabled = true;
+    log("Generating Gemini semantic vectors for existing chunks...");
+    try {
+      const resp = await fetch("/api/backfill-vectors", { method: "POST", headers: { "X-Admin-Passcode": pass } });
+      const data = await resp.json();
+      if (!resp.ok) { log("❌ " + (data.error || resp.status)); }
+      else { log(`⚡ Semantic vectors: updated=${data.updated}, remaining=${data.remaining}, status=${data.status}`); }
+    } catch (e) {
+      log("❌ Vector backfill error: " + e.message);
+    } finally {
+      btnBackfill.disabled = false;
+    }
+  });
   dropZone.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", () => handleFiles(fileInput.files));
   dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("drag"); });
