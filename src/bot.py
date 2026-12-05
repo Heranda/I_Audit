@@ -48,7 +48,15 @@ from .exporter import (
     reports_to_structured_findings,
 )
 from .pdf_processor import PdfOcrEngine
-from .security import SUPPORTED_DOC_EXTENSIONS, AccessController, sanitize_doc_filename, sanitize_pdf_filename, secure_delete_file
+from .security import (
+    ROLE_BY_CODE,
+    SUPPORTED_DOC_EXTENSIONS,
+    AccessController,
+    normalize_role_code,
+    sanitize_doc_filename,
+    sanitize_pdf_filename,
+    secure_delete_file,
+)
 from .vector_store import KnowledgeBaseStore
 from .web_portal import build_web_handlers
 
@@ -172,8 +180,68 @@ class AuditTelegramBot:
         self._bg_tasks: set[asyncio.Task] = set()
         self._backfill_running: bool = False
 
+    def _get_basket(self, user_id: int) -> list[AuditReport]:
+        if user_id in self._audit_baskets:
+            return self._audit_baskets[user_id]
+        if user_id >= 0:
+            try:
+                saved = self.store.get_user_batch(user_id)
+                if saved:
+                    items = [AuditReport.from_dict(x) for x in saved if isinstance(x, dict)]
+                    if items:
+                        self._audit_baskets[user_id] = items
+                        return items
+            except Exception:
+                pass
+        return []
+
+    def _save_basket(self, user_id: int, items: list[AuditReport]) -> None:
+        if items:
+            self._audit_baskets[user_id] = items
+        else:
+            self._audit_baskets.pop(user_id, None)
+        if user_id >= 0:
+            try:
+                self.store.save_user_batch(user_id, [r.to_dict() for r in items])
+            except Exception as exc:
+                self.logger.warning("Failed persisting user batch for %s: %s", user_id, exc)
+
+    def _get_last_report(self, user_id: int) -> AuditReport | None:
+        if user_id in self._last_reports:
+            return self._last_reports[user_id]
+        if user_id >= 0:
+            try:
+                hist = self.store.get_user_history(user_id)
+                if hist:
+                    rep = AuditReport.from_dict(hist[0])
+                    self._last_reports[user_id] = rep
+                    return rep
+            except Exception:
+                pass
+        return None
+
+    def _save_last_report(self, user_id: int, report: AuditReport, finding_text: str = "") -> None:
+        self._last_reports[user_id] = report
+        if finding_text:
+            self._last_findings[user_id] = finding_text
+        if user_id >= 0:
+            try:
+                self.store.append_user_history(user_id, report.to_dict())
+            except Exception as exc:
+                self.logger.warning("Failed persisting finding history for %s: %s", user_id, exc)
+
+    def _log_persistent(self, update: Update, action: str, detail: str = "", status: str = "OK") -> None:
+        user = update.effective_user
+        uid = user.id if user else 0
+        uname = (user.username or user.first_name or f"user_{uid}") if user else "unknown"
+        role_info = self.access.get_user_role_info(uid)
+        try:
+            self.store.append_audit_log(uid, uname, str(role_info.get("role") or "auditor"), action, detail, status=status)
+        except Exception:
+            pass
+
     def _report_keyboard(self, user_id: int) -> InlineKeyboardMarkup:
-        return _export_keyboard(len(self._audit_baskets.get(user_id, [])))
+        return _export_keyboard(len(self._get_basket(user_id)))
 
     def _mini_app_markup(self) -> InlineKeyboardMarkup | None:
         base = (self.settings.webhook_url or "").strip().rstrip("/")
@@ -662,16 +730,20 @@ class AuditTelegramBot:
         if not await self._require_auth(update, "/users", admin=True):
             return
         users = self.access.list_all_users()
-        lines = [f"🛡️ <b>Authorized Audit Users &amp; Admins ({len(users)}):</b>\n"]
+        lines = [f"🛡️ <b>Authorized Audit Users &amp; Roles ({len(users)}):</b>\n"]
         for u in users:
-            badge = "👑 ADMIN" if u["role"] == "admin" else "👤 AUDITOR"
+            badge = "👑 ADMIN" if u.get("is_admin") else "👤"
+            r_lbl = html.escape(str(u.get("role_label") or u.get("role") or "Auditor"))
+            unit_txt = f" · <i>{html.escape(str(u['unit']))}</i>" if u.get("unit") else ""
             lbl = html.escape(str(u.get("label") or ""))
             src = html.escape(str(u.get("source") or "env"))
-            lines.append(f"• <code>{u['user_id']}</code> — {badge} | {lbl} <i>({src})</i>")
+            lines.append(f"• <code>{u['user_id']}</code> — {badge} <b>{r_lbl}</b>{unit_txt} | {lbl} <i>({src})</i>")
         lines.append(
             "\n<b>Manage from Telegram:</b>\n"
-            "• <code>/add_user 123456789 auditor Abebe K.</code>\n"
-            "• <code>/add_user 987654321 admin Sara M.</code>\n"
+            "• <code>/add_user 123456789 branch_auditor Abebe K. | Bole Branch</code>\n"
+            "• <code>/add_user 987654321 ho_kyc_auditor Sara M. | KYC Unit</code>\n"
+            "• <code>/add_user 555666777 audit_director Dawit T.</code>\n"
+            "• <b>Roles:</b> <code>branch_auditor</code>, <code>district_auditor</code>, <code>ho_corporate_auditor</code>, <code>ho_kyc_auditor</code>, <code>ho_finance_auditor</code>, <code>ho_credit_auditor</code>, <code>ho_trade_finance_auditor</code>, <code>ho_it_digital_auditor</code>, <code>ho_operation_auditor</code>, <code>audit_team_leader</code>, <code>district_manager</code>, <code>division_manager</code>, <code>audit_director</code>, <code>chief_audit_officer</code>, <code>admin</code>\n"
             "• <code>/remove_user 123456789</code>"
         )
         await self._reply_chunks(update, "\n".join(lines))
@@ -685,33 +757,64 @@ class AuditTelegramBot:
         if not args or not args[0].isdigit():
             await update.effective_message.reply_text(
                 "Usage:\n"
-                "• <code>/add_user 123456789 auditor Full Name</code>\n"
-                "• <code>/add_user 987654321 admin Full Name</code>",
+                "• <code>/add_user 123456789 branch_auditor Full Name | Branch Name</code>\n"
+                "• <code>/add_user 987654321 ho_kyc_auditor Full Name | Unit</code>\n"
+                "• <code>/add_user 555666777 chief_audit_officer Full Name</code>",
                 parse_mode=ParseMode.HTML,
             )
             return
         target_uid = int(args[0])
         role = "auditor"
-        label_parts = args[1:]
-        if label_parts and label_parts[0].lower() in ("auditor", "user", "admin"):
-            role = "admin" if label_parts[0].lower() == "admin" else "auditor"
-            label_parts = label_parts[1:]
-        label = " ".join(label_parts).strip()
+        rest_parts = args[1:]
+        if rest_parts:
+            cand = rest_parts[0].strip().lower()
+            if cand in ROLE_BY_CODE or cand in ("auditor", "user", "admin"):
+                role = normalize_role_code(cand)
+                rest_parts = rest_parts[1:]
+        raw_rest = " ".join(rest_parts).strip()
+        if "|" in raw_rest:
+            label, unit = [p.strip() for p in raw_rest.split("|", 1)]
+        else:
+            label, unit = raw_rest, ""
         actor_uid = update.effective_user.id if update.effective_user else 0
         try:
-            rec = self.access.upsert_dynamic_user(target_uid, role=role, label=label, added_by=actor_uid)
+            rec = self.access.upsert_dynamic_user(target_uid, role=role, label=label, added_by=actor_uid, unit=unit)
             await asyncio.to_thread(self.store.save_rbac_users, self.access.export_dynamic_users())
+            self._log_persistent(update, "RBAC_ADD_USER", f"uid={target_uid} role={rec['role']} unit={unit or '-'}")
         except Exception as exc:
             await update.effective_message.reply_text(f"❌ Could not update user: {html.escape(str(exc))}", parse_mode=ParseMode.HTML)
             return
 
-        role_txt = "Additional Admin 👑" if rec["role"] == "admin" else "Audit User 👤"
+        spec = ROLE_BY_CODE.get(rec["role"], ROLE_BY_CODE["auditor"])
+        adm_badge = " (Additional Admin 👑)" if rec.get("is_admin") else ""
         lbl_txt = f" ({html.escape(rec['label'])})" if rec["label"] else ""
+        unit_txt = f"\nUnit / Scope: <b>{html.escape(rec['unit'])}</b>" if rec.get("unit") else ""
         await update.effective_message.reply_text(
             f"✅ <b>Access Granted:</b> <code>{target_uid}</code>{lbl_txt}\n"
-            f"Role: <b>{role_txt}</b> — active immediately and saved permanently.",
+            f"Role: <b>{html.escape(spec['label'])}</b>{adm_badge}{unit_txt}\n"
+            "<i>Active immediately and saved permanently.</i>",
             parse_mode=ParseMode.HTML,
         )
+
+    async def cmd_logs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/logs"):
+            return
+        uid = update.effective_user.id if update.effective_user else 0
+        can_all = self.access.is_admin(uid) or self.access.has_permission(uid, "view_all_logs")
+        logs = await asyncio.to_thread(self.store.get_audit_logs, 25, None if can_all else uid)
+        if not logs:
+            await update.effective_message.reply_text("📜 No persistent audit activity logs recorded yet.")
+            return
+        title = "📜 <b>Persistent Audit Activity Logs (Department-Wide)</b>" if can_all else "📜 <b>Your Persistent Audit Activity Logs</b>"
+        lines = [title + "\n"]
+        for entry in logs[:25]:
+            lines.append(
+                f"• <code>{html.escape(str(entry.get('ts', '')))}</code> | "
+                f"<b>{html.escape(str(entry.get('action', '')))}</b> | "
+                f"@{html.escape(str(entry.get('username', '')))} ({html.escape(str(entry.get('role', '')))})\n"
+                f"  <i>{html.escape(str(entry.get('detail', ''))[:120])}</i>"
+            )
+        await self._reply_chunks(update, "\n".join(lines))
 
     async def cmd_remove_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/remove_user", admin=True):
@@ -980,8 +1083,8 @@ class AuditTelegramBot:
                 )
                 return
 
-            self._last_findings[user_id] = analyzed_input
-            self._last_reports[user_id] = result
+            self._save_last_report(user_id, result, analyzed_input)
+            self._log_persistent(update, "ANALYZE", f"[{result.audit_area}] {result.finding_title[:80]}")
             await self._reply_chunks(
                 update,
                 result.to_telegram_html(),
@@ -1050,8 +1153,8 @@ class AuditTelegramBot:
         await self._safe_typing(update)
         try:
             report = await asyncio.to_thread(self.engine.analyze_finding, combined)
-            self._last_findings[user_id] = combined
-            self._last_reports[user_id] = report
+            self._save_last_report(user_id, report, combined)
+            self._log_persistent(update, "ANALYZE_CLARIFIED", f"[{report.audit_area}] {report.finding_title[:80]}")
             await self._reply_chunks(
                 update,
                 report.to_telegram_html(),
@@ -1076,7 +1179,7 @@ class AuditTelegramBot:
             return
 
         user_id = update.effective_user.id if update.effective_user else 0
-        report = self._last_reports.get(user_id)
+        report = self._get_last_report(user_id)
         last_finding = self._last_findings.get(user_id)
 
         if report is None:
@@ -1132,7 +1235,7 @@ class AuditTelegramBot:
             return
 
         if batch:
-            basket = self._audit_baskets.get(user_id, [])
+            basket = self._get_basket(user_id)
             if not basket:
                 await msg.reply_text(
                     "Your Audit Batch is currently empty. Tap <b>➕ Add to Batch</b> below any finding first.",
@@ -1142,7 +1245,7 @@ class AuditTelegramBot:
             target: AuditReport | list[AuditReport] = basket
             count = len(basket)
         else:
-            report = self._last_reports.get(user_id)
+            report = self._get_last_report(user_id)
             if report is None:
                 await msg.reply_text(
                     "No recent audit finding found to export. Send an audit observation first, then export it."
@@ -1192,6 +1295,7 @@ class AuditTelegramBot:
 
         bio = io.BytesIO(data_bytes)
         bio.name = filename
+        self._log_persistent(update, f"EXPORT_{fmt.upper()}", f"{filename} ({count} findings)")
         await msg.reply_document(document=InputFile(bio, filename=filename), caption=caption)
 
     async def cmd_export_docx(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1213,7 +1317,8 @@ class AuditTelegramBot:
         if not await self._require_auth(update, "/export_batch"):
             return
         await self._send_export(update, "docx", batch=True)
-        if self._audit_baskets.get(update.effective_user.id if update.effective_user else 0):
+        uid = update.effective_user.id if update.effective_user else 0
+        if self._get_basket(uid):
             await self._send_export(update, "xlsx", batch=True)
             await self._send_export(update, "mgmt", batch=True)
 
@@ -1221,7 +1326,8 @@ class AuditTelegramBot:
         if not await self._require_auth(update, "/clear_batch"):
             return
         uid = update.effective_user.id if update.effective_user else 0
-        self._audit_baskets.pop(uid, None)
+        self._save_basket(uid, [])
+        self._log_persistent(update, "BATCH_CLEAR", "Cleared batch via /clear_batch")
         if update.effective_message:
             await update.effective_message.reply_text("🗑️ Audit Report Batch cleared.")
 
@@ -1256,19 +1362,21 @@ class AuditTelegramBot:
         if query.data == "batch_add":
             target_report = (
                 self._message_reports.get(msg_id) if msg_id is not None else None
-            ) or self._last_reports.get(user_id)
+            ) or self._get_last_report(user_id)
             if target_report is None:
                 await query.answer("No finding found to add.", show_alert=True)
                 return
 
-            basket = self._audit_baskets.setdefault(user_id, [])
+            basket = list(self._get_basket(user_id))
             already_added = any(
                 r.condition == target_report.condition and r.criteria == target_report.criteria
                 for r in basket
             )
             if not already_added:
                 basket.append(target_report)
-                toast = f"✅ Added to Batch ({len(basket)} findings saved)"
+                self._save_basket(user_id, basket)
+                self._log_persistent(update, "BATCH_ADD", f"Saved to persistent batch (total={len(basket)})")
+                toast = f"✅ Added to Persistent Batch ({len(basket)} saved)"
             else:
                 toast = f"ℹ️ Already in Batch ({len(basket)} findings saved)"
 
@@ -1281,7 +1389,8 @@ class AuditTelegramBot:
             return
 
         if query.data == "batch_clear":
-            self._audit_baskets.pop(user_id, None)
+            self._save_basket(user_id, [])
+            self._log_persistent(update, "BATCH_CLEAR", "Cleared batch via button")
             await query.answer("🗑️ Audit Batch cleared")
             if query.message and hasattr(query.message, "edit_reply_markup"):
                 try:
@@ -1311,6 +1420,7 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("export_report", "Export Formal Management Audit Report (.docx)"),
         BotCommand("export_batch", "Export Batch (Working Paper + Master Excel + Mgmt Report)"),
         BotCommand("clear_batch", "Clear saved findings in your current batch"),
+        BotCommand("logs", "View persistent audit activity & finding logs"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
         BotCommand("backfill_vectors", "(Admin) Generate semantic vectors for existing docs"),
         BotCommand("users", "(Admin) View authorized audit users & admins"),
@@ -1414,6 +1524,9 @@ def run_telegram_bot(
         if dyn_users:
             access.load_dynamic_users(dyn_users)
             logger.info("Loaded %d dynamic RBAC user(s) from database.", len(dyn_users))
+        role_perms = store.get_role_permissions()
+        if role_perms:
+            access.load_role_permissions(role_perms)
     except Exception as exc:
         logger.warning("Could not load dynamic RBAC users at startup: %s", exc)
 
@@ -1440,6 +1553,7 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("users", bot_handler.cmd_users))
     app.add_handler(CommandHandler("add_user", bot_handler.cmd_add_user))
     app.add_handler(CommandHandler("remove_user", bot_handler.cmd_remove_user))
+    app.add_handler(CommandHandler("logs", bot_handler.cmd_logs))
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))

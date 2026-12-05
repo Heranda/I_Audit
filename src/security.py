@@ -15,6 +15,201 @@ from typing import Any, Iterable
 from urllib.parse import parse_qsl
 
 
+PERMISSION_KEYS: tuple[tuple[str, str], ...] = (
+    ("analyze_findings", "Analyze Findings & Draft Memos"),
+    ("export_working_paper", "Export Working Paper (.docx)"),
+    ("export_master_xlsx", "Export 14-Sheet Master (.xlsx)"),
+    ("export_mgmt_report", "Export Management Report (.docx)"),
+    ("review_findings", "Review Team / Unit Findings"),
+    ("approve_reports", "Approve & Finalize Audit Reports"),
+    ("view_own_logs", "View Own Activity & History Logs"),
+    ("view_all_logs", "View Department-Wide Audit Logs"),
+    ("upload_kb", "Upload / Delete Confidential KB Docs"),
+    ("manage_users", "Manage Users, Roles & Permissions"),
+)
+
+_BASE_AUDITOR_PERMS: dict[str, bool] = {
+    "analyze_findings": True,
+    "export_working_paper": True,
+    "export_master_xlsx": True,
+    "export_mgmt_report": True,
+    "review_findings": False,
+    "approve_reports": False,
+    "view_own_logs": True,
+    "view_all_logs": False,
+    "upload_kb": False,
+    "manage_users": False,
+}
+
+_SUPERVISOR_PERMS: dict[str, bool] = {
+    **_BASE_AUDITOR_PERMS,
+    "review_findings": True,
+    "view_all_logs": True,
+}
+
+_MANAGER_PERMS: dict[str, bool] = {
+    **_SUPERVISOR_PERMS,
+    "approve_reports": True,
+}
+
+_ADMIN_EXEC_PERMS: dict[str, bool] = {
+    k: True for k, _ in PERMISSION_KEYS
+}
+
+AUDIT_ROLES: tuple[dict[str, Any], ...] = (
+    {
+        "code": "branch_auditor",
+        "label": "Branch Operation Auditor",
+        "tier": "Branch & District",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "district_auditor",
+        "label": "District Auditor",
+        "tier": "Branch & District",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_corporate_auditor",
+        "label": "Head Office — Corporate Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_kyc_auditor",
+        "label": "Head Office — KYC / AML Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_finance_auditor",
+        "label": "Head Office — Finance / GL Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_credit_auditor",
+        "label": "Head Office — Credit Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_trade_finance_auditor",
+        "label": "Head Office — Trade Finance Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_it_digital_auditor",
+        "label": "Head Office — IT & Digital Banking Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "ho_operation_auditor",
+        "label": "Head Office — General Operation Auditor",
+        "tier": "Head Office",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "audit_team_leader",
+        "label": "Operation Audit Team Leader",
+        "tier": "Management & Review",
+        "default_is_admin": False,
+        "permissions": dict(_SUPERVISOR_PERMS),
+    },
+    {
+        "code": "district_manager",
+        "label": "Operation Audit District Manager",
+        "tier": "Management & Review",
+        "default_is_admin": False,
+        "permissions": dict(_MANAGER_PERMS),
+    },
+    {
+        "code": "division_manager",
+        "label": "Division Manager",
+        "tier": "Management & Review",
+        "default_is_admin": False,
+        "permissions": dict(_MANAGER_PERMS),
+    },
+    {
+        "code": "audit_director",
+        "label": "Internal Audit Department Director",
+        "tier": "Executive & Admin",
+        "default_is_admin": True,
+        "permissions": dict(_ADMIN_EXEC_PERMS),
+    },
+    {
+        "code": "chief_audit_officer",
+        "label": "Chief Internal Audit Officer",
+        "tier": "Executive & Admin",
+        "default_is_admin": True,
+        "permissions": dict(_ADMIN_EXEC_PERMS),
+    },
+    {
+        "code": "auditor",
+        "label": "General Auditor",
+        "tier": "General",
+        "default_is_admin": False,
+        "permissions": dict(_BASE_AUDITOR_PERMS),
+    },
+    {
+        "code": "admin",
+        "label": "System Admin",
+        "tier": "Executive & Admin",
+        "default_is_admin": True,
+        "permissions": dict(_ADMIN_EXEC_PERMS),
+    },
+)
+
+ROLE_BY_CODE: dict[str, dict[str, Any]] = {r["code"]: r for r in AUDIT_ROLES}
+
+
+def normalize_role_code(raw_role: str) -> str:
+    txt = " ".join(str(raw_role or "").strip().lower().replace("-", "_").split())
+    if txt in ROLE_BY_CODE:
+        return txt
+    slug = re.sub(r"[^a-z0-9]+", "_", txt).strip("_")
+    if slug in ROLE_BY_CODE:
+        return slug
+    aliases = (
+        ("chief", "chief_audit_officer"),
+        ("ciao", "chief_audit_officer"),
+        ("director", "audit_director"),
+        ("division", "division_manager"),
+        ("district_manager", "district_manager"),
+        ("district_mgr", "district_manager"),
+        ("team_leader", "audit_team_leader"),
+        ("team_lead", "audit_team_leader"),
+        ("corporate", "ho_corporate_auditor"),
+        ("kyc", "ho_kyc_auditor"),
+        ("aml", "ho_kyc_auditor"),
+        ("finance", "ho_finance_auditor"),
+        ("credit", "ho_credit_auditor"),
+        ("trade", "ho_trade_finance_auditor"),
+        ("digital", "ho_it_digital_auditor"),
+        ("it_audit", "ho_it_digital_auditor"),
+        ("head_office", "ho_operation_auditor"),
+        ("district", "district_auditor"),
+        ("branch", "branch_auditor"),
+        ("admin", "admin"),
+        ("user", "auditor"),
+    )
+    for needle, code in aliases:
+        if needle in txt or needle in slug:
+            return code
+    return "auditor"
+
+
 def setup_logging(log_file: Path, level: int = logging.INFO) -> logging.Logger:
     """Configure application and security audit logging."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -54,17 +249,104 @@ class AccessController:
         self.allow_authorized_uploads = allow_authorized_uploads
         self.logger = logger or logging.getLogger("bank_audit_bot")
         self.dynamic_users: dict[int, dict[str, Any]] = {}
+        self.role_permission_overrides: dict[str, dict[str, bool]] = {}
         self.admin_ids: set[int] = set()
         self.uploader_ids: set[int] = set()
         self.allowed_ids: set[int] = set()
         self._recompute_sets()
 
     def _recompute_sets(self) -> None:
-        dyn_admins = {uid for uid, rec in self.dynamic_users.items() if rec.get("role") == "admin"}
+        dyn_admins = {
+            uid
+            for uid, rec in self.dynamic_users.items()
+            if rec.get("is_admin") or ROLE_BY_CODE.get(str(rec.get("role") or ""), {}).get("default_is_admin")
+        }
         dyn_all = set(self.dynamic_users.keys())
         self.admin_ids = self.env_admin_ids | dyn_admins
         self.uploader_ids = self.env_uploader_ids | self.admin_ids
         self.allowed_ids = self.env_allowed_ids | self.admin_ids | dyn_all
+
+    def load_role_permissions(self, overrides: dict[str, dict[str, bool]] | None) -> None:
+        cleaned: dict[str, dict[str, bool]] = {}
+        for role_code, perms in (overrides or {}).items():
+            rc = normalize_role_code(role_code)
+            if isinstance(perms, dict):
+                cleaned[rc] = {k: bool(v) for k, v in perms.items() if any(k == pk for pk, _ in PERMISSION_KEYS)}
+        self.role_permission_overrides = cleaned
+
+    def export_role_permissions(self) -> dict[str, dict[str, bool]]:
+        return {k: dict(v) for k, v in self.role_permission_overrides.items()}
+
+    def get_role_catalog(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for spec in AUDIT_ROLES:
+            code = spec["code"]
+            merged_perms = dict(spec["permissions"])
+            merged_perms.update(self.role_permission_overrides.get(code, {}))
+            out.append(
+                {
+                    "code": code,
+                    "label": spec["label"],
+                    "tier": spec["tier"],
+                    "default_is_admin": bool(spec["default_is_admin"]),
+                    "permissions": merged_perms,
+                }
+            )
+        return out
+
+    def get_user_role_info(self, user_id: int | None) -> dict[str, Any]:
+        if user_id is None:
+            return {"role": "guest", "role_label": "Guest", "unit": "", "is_admin": False, "permissions": {}}
+        if user_id in self.env_admin_ids:
+            dyn = self.dynamic_users.get(user_id)
+            code = normalize_role_code(str(dyn.get("role"))) if dyn else "admin"
+            spec = ROLE_BY_CODE.get(code, ROLE_BY_CODE["admin"])
+            return {
+                "role": code,
+                "role_label": spec["label"],
+                "unit": str(dyn.get("unit") or "") if dyn else "Root Admin",
+                "is_admin": True,
+                "permissions": dict(_ADMIN_EXEC_PERMS),
+            }
+        dyn = self.dynamic_users.get(user_id)
+        if dyn is not None:
+            code = normalize_role_code(str(dyn.get("role") or "auditor"))
+            spec = ROLE_BY_CODE.get(code, ROLE_BY_CODE["auditor"])
+            perms = dict(spec["permissions"])
+            perms.update(self.role_permission_overrides.get(code, {}))
+            is_adm = bool(dyn.get("is_admin")) or bool(spec["default_is_admin"]) or bool(perms.get("manage_users") and perms.get("upload_kb"))
+            if is_adm:
+                for pk, _ in PERMISSION_KEYS:
+                    perms[pk] = True
+            return {
+                "role": code,
+                "role_label": spec["label"],
+                "unit": str(dyn.get("unit") or ""),
+                "is_admin": is_adm,
+                "permissions": perms,
+            }
+        if user_id in self.allowed_ids:
+            spec = ROLE_BY_CODE["auditor"]
+            perms = dict(spec["permissions"])
+            perms.update(self.role_permission_overrides.get("auditor", {}))
+            if self.allow_authorized_uploads and user_id in self.uploader_ids:
+                perms["upload_kb"] = True
+            return {
+                "role": "auditor",
+                "role_label": spec["label"],
+                "unit": "",
+                "is_admin": False,
+                "permissions": perms,
+            }
+        return {"role": "unauthorized", "role_label": "Unauthorized", "unit": "", "is_admin": False, "permissions": {}}
+
+    def has_permission(self, user_id: int | None, permission: str) -> bool:
+        if user_id is None or not self.is_authorized(user_id):
+            return False
+        if self.is_admin(user_id):
+            return True
+        info = self.get_user_role_info(user_id)
+        return bool(info["permissions"].get(permission, False))
 
     def load_dynamic_users(self, records: list[dict[str, Any]]) -> None:
         loaded: dict[int, dict[str, Any]] = {}
@@ -77,11 +359,15 @@ class AccessController:
                 continue
             if uid <= 0:
                 continue
-            role = "admin" if str(item.get("role", "")).strip().lower() == "admin" else "auditor"
+            role = normalize_role_code(str(item.get("role", "auditor")))
+            spec = ROLE_BY_CODE.get(role, ROLE_BY_CODE["auditor"])
+            is_adm = bool(item.get("is_admin")) if "is_admin" in item else bool(spec["default_is_admin"])
             loaded[uid] = {
                 "user_id": uid,
                 "role": role,
+                "is_admin": is_adm,
                 "label": str(item.get("label") or "").strip()[:80],
+                "unit": str(item.get("unit") or "").strip()[:80],
                 "added_by": int(item.get("added_by") or 0),
                 "added_at": str(item.get("added_at") or "").strip(),
             }
@@ -100,17 +386,23 @@ class AccessController:
         role: str = "auditor",
         label: str = "",
         added_by: int = 0,
+        unit: str = "",
+        is_admin: bool | None = None,
     ) -> dict[str, Any]:
         uid = int(user_id)
         if uid <= 0:
             raise ValueError("Telegram User ID must be a positive integer.")
-        norm_role = "admin" if str(role).strip().lower() == "admin" else "auditor"
-        if uid in self.env_admin_ids and norm_role != "admin":
+        norm_role = normalize_role_code(role)
+        spec = ROLE_BY_CODE.get(norm_role, ROLE_BY_CODE["auditor"])
+        resolved_admin = bool(spec["default_is_admin"]) if is_admin is None else bool(is_admin)
+        if uid in self.env_admin_ids and not resolved_admin:
             raise ValueError("Environment-configured root Admin cannot be demoted.")
         rec = {
             "user_id": uid,
             "role": norm_role,
+            "is_admin": resolved_admin,
             "label": " ".join(str(label or "").split()).strip()[:80],
+            "unit": " ".join(str(unit or "").split()).strip()[:80],
             "added_by": int(added_by or 0),
             "added_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         }
@@ -134,27 +426,37 @@ class AccessController:
             is_env_admin = uid in self.env_admin_ids
             is_env_allowed = uid in self.env_allowed_ids
             if is_env_admin:
-                role = "admin"
+                role = normalize_role_code(str(dyn.get("role"))) if dyn else "admin"
+                is_adm = True
                 source = "env"
                 removable = False
             elif dyn is not None:
-                role = str(dyn.get("role") or "auditor")
+                role = normalize_role_code(str(dyn.get("role") or "auditor"))
+                is_adm = bool(dyn.get("is_admin")) or bool(ROLE_BY_CODE.get(role, {}).get("default_is_admin"))
                 source = "env+db" if is_env_allowed else "db"
                 removable = True
             else:
                 role = "auditor"
+                is_adm = False
                 source = "env"
                 removable = False
 
+            spec = ROLE_BY_CODE.get(role, ROLE_BY_CODE["auditor"])
+            info = self.get_user_role_info(uid)
             rows.append(
                 {
                     "user_id": uid,
                     "role": role,
+                    "role_label": spec["label"],
+                    "tier": spec["tier"],
+                    "is_admin": is_adm,
+                    "unit": (dyn.get("unit") if dyn else "") or "",
                     "label": (dyn.get("label") if dyn else "") or ("Root Admin (Env)" if is_env_admin else "Env Allowed"),
                     "source": source,
                     "added_by": int(dyn.get("added_by") or 0) if dyn else 0,
                     "added_at": str(dyn.get("added_at") or "") if dyn else "",
                     "removable": removable,
+                    "permissions": info["permissions"],
                 }
             )
         return rows

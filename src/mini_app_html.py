@@ -645,6 +645,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <span class="nav-lbl">Batch Tracker</span>
         <span id="batchCount" class="nav-badge">0</span>
       </button>
+      <button class="nav-btn" data-tab="logs" type="button">
+        <span class="nav-ico">📜</span>
+        <span class="nav-lbl">Activity &amp; Logs</span>
+      </button>
       <button class="nav-btn admin-only hidden" data-tab="library" type="button">
         <span class="nav-ico">📚</span>
         <span class="nav-lbl">Upload &amp; Library</span>
@@ -804,7 +808,29 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         </div>
       </section>
 
-      <!-- PANE 4: UPLOAD & LIBRARY (ADMIN ONLY) -->
+      <!-- PANE 4: ACTIVITY & PERSISTENT LOGS -->
+      <section id="pane-logs" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">🕒 Recent Findings History (Cloud-Persisted)</div>
+            <button id="btnRefreshLogs" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            All analyzed findings and batch items are saved securely in Supabase so nothing is lost if the server restarts.
+          </div>
+          <div id="historyArea" class="muted">Loading history...</div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">📜 Persistent Audit Activity Logs</div>
+            <span id="logScopeBadge" class="chip info">Cloud Sync</span>
+          </div>
+          <div id="persistentLogsArea" class="muted">Loading persistent logs...</div>
+        </div>
+      </section>
+
+      <!-- PANE 5: UPLOAD & LIBRARY (ADMIN ONLY) -->
       <section id="pane-library" class="admin-only hidden">
         <div id="uploaderCard" class="card card-accent">
           <div class="card-title">🔒 Confidential Browser-Side OCR &amp; Document Uploader</div>
@@ -868,20 +894,46 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <!-- PANE 5: USERS & ACCESS CONTROL (ADMIN ONLY) -->
       <section id="pane-users" class="admin-only hidden">
         <div class="card card-accent">
-          <div class="card-title">🛡️ Add Audit User or Additional Admin</div>
+          <div class="card-title">🛡️ Add Audit User, Role &amp; Unit Scope</div>
           <div class="muted" style="margin-bottom:10px;">
-            Enter a colleague's numeric <b>Telegram User ID</b> to grant immediate access to @biauditbot &amp; this Mini App.
-            If they are not yet authorized, asking them to tap <code>/start</code> on @biauditbot will display their Telegram ID.
+            Assign an organizational audit role and optional Branch / District / Head Office unit. Changes save permanently to Supabase and take effect immediately in @biauditbot &amp; this Mini App.
           </div>
           <div class="grid-2" style="margin-top:0;">
             <input id="newUserId" type="number" inputmode="numeric" placeholder="Telegram User ID (e.g. 512345678)" />
             <select id="newUserRole">
-              <option value="auditor">👤 Audit User (Analyzer, Annexes, Batch)</option>
-              <option value="admin">👑 Additional Admin (Full Access + Upload &amp; Users)</option>
+              <optgroup label="Branch &amp; District Audit">
+                <option value="branch_auditor">Branch Operation Auditor</option>
+                <option value="district_auditor">District Auditor</option>
+              </optgroup>
+              <optgroup label="Head Office Operation Auditors">
+                <option value="ho_corporate_auditor">HO Corporate Operation Auditor</option>
+                <option value="ho_kyc_auditor">HO KYC / AML Operation Auditor</option>
+                <option value="ho_finance_auditor">HO Finance / GL Operation Auditor</option>
+                <option value="ho_credit_auditor">HO Credit Operation Auditor</option>
+                <option value="ho_trade_finance_auditor">HO Trade Finance Auditor</option>
+                <option value="ho_it_digital_auditor">HO IT &amp; Digital Banking Auditor</option>
+                <option value="ho_operation_auditor">HO General Operation Auditor</option>
+              </optgroup>
+              <optgroup label="Audit Leadership &amp; Management">
+                <option value="audit_team_leader">Operation Audit Team Leader</option>
+                <option value="district_manager">Operation Audit District Manager</option>
+                <option value="division_manager">Division Manager</option>
+              </optgroup>
+              <optgroup label="Executive &amp; System Admin">
+                <option value="audit_director">Internal Audit Department Director</option>
+                <option value="chief_audit_officer">Chief Internal Audit Officer</option>
+                <option value="admin">System Admin</option>
+              </optgroup>
             </select>
           </div>
-          <div class="row" style="margin-top:8px;">
-            <input id="newUserLabel" type="text" style="flex:1;min-width:180px;" placeholder="Name / Position (e.g. Abebe K. — Senior Auditor)" />
+          <div class="grid-2" style="margin-top:8px;">
+            <input id="newUserLabel" type="text" placeholder="Full Name (e.g. Abebe Kebede)" />
+            <input id="newUserUnit" type="text" placeholder="Assigned Branch / District / HO Unit" />
+          </div>
+          <div class="row" style="margin-top:9px;justify-content:space-between;">
+            <label style="font-size:12.5px;color:var(--hint);display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="newUserAdmin" type="checkbox" /> 👑 Grant System Admin Access (KB Upload &amp; User Mgmt)
+            </label>
             <button id="btnSaveUser" class="gold" type="button">➕ Grant / Update Access</button>
           </div>
           <div id="userStatus" class="status-toast hidden"></div>
@@ -889,10 +941,18 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-            <div class="card-title" style="margin:0;">👥 Authorized Audit Team &amp; Admins</div>
+            <div class="card-title" style="margin:0;">👥 Authorized Audit Team &amp; Roles</div>
             <button id="btnRefreshUsers" class="sm ghost" type="button">Refresh</button>
           </div>
           <div id="usersArea" class="muted">Loading authorized users...</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">⚖️ Role-Based Permission Matrix (Configurable)</div>
+          <div class="muted" style="margin-bottom:8px;">
+            Default permissions per audit role are saved in Supabase and can be customized anytime.
+          </div>
+          <div id="roleMatrixArea" class="muted">Loading role permissions...</div>
         </div>
       </section>
     </main>
@@ -960,8 +1020,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     analyzer: "🔍 Audit Finding Analyzer",
     annex: "📑 Extracted Annex Schedules",
     batch: "📦 Multi-Finding Batch Tracker",
+    logs: "📜 Persistent Activity & History Logs",
     library: "📚 Confidential Policy Library",
-    users: "🛡️ Users & Access Control",
+    users: "🛡️ Users, Roles & Access Control",
   };
 
   function closeMobileDrawer() {
@@ -989,7 +1050,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       name = "analyzer";
     }
     document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-    ["analyzer", "annex", "batch", "library", "users"].forEach(p => {
+    ["analyzer", "annex", "batch", "logs", "library", "users"].forEach(p => {
       const el = $(`pane-${p}`);
       if (p === "library" || p === "users") {
         el.classList.toggle("hidden", p !== name || !session.is_admin);
@@ -1001,6 +1062,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     closeMobileDrawer();
     if (name === "library" && session.authenticated && session.is_admin) loadDocs();
     if (name === "users" && session.authenticated && session.is_admin) loadUsers();
+    if (name === "logs" && session.authenticated) loadPersistentLogs();
     if (name === "batch") renderBatch();
     if (name === "annex") renderAnnexTab();
   }
@@ -1027,17 +1089,44 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     return h;
   }
 
+  let cloudBatch = [];
   function batchKey() {
     return `bank_audit_batch_v1_${session.user_id || "desktop"}`;
   }
   function loadBatch() {
+    if (cloudBatch.length) return cloudBatch;
     try { return JSON.parse(localStorage.getItem(batchKey()) || "[]"); } catch { return []; }
   }
-  function saveBatch(arr) {
-    localStorage.setItem(batchKey(), JSON.stringify(arr));
+  function saveBatch(arr, syncCloud = true) {
+    cloudBatch = Array.isArray(arr) ? arr : [];
+    try { localStorage.setItem(batchKey(), JSON.stringify(cloudBatch)); } catch {}
     updateCounts();
     renderBatch();
     renderAnnexTab();
+    if (syncCloud && session.authenticated) {
+      fetch("/api/batch", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ batch: cloudBatch }),
+      }).catch(() => {});
+    }
+  }
+  async function syncBatchFromServer() {
+    if (!session.authenticated) return;
+    try {
+      const resp = await fetch("/api/batch", { headers: authHeaders() });
+      const data = await resp.json();
+      if (resp.ok && Array.isArray(data.batch)) {
+        const localArr = (() => { try { return JSON.parse(localStorage.getItem(batchKey()) || "[]"); } catch { return []; } })();
+        if (data.batch.length > 0) {
+          saveBatch(data.batch, false);
+        } else if (localArr.length > 0) {
+          saveBatch(localArr, true);
+        } else {
+          saveBatch([], false);
+        }
+      }
+    } catch {}
   }
   function updateCounts() {
     const arr = loadBatch();
@@ -1058,8 +1147,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   function applySessionUI(data) {
     session = { ...data, authenticated: true };
-    const role = data.is_admin ? "Admin" : "Auditor";
-    authBadge.textContent = data.mode === "telegram" ? `@${data.username} · ${role}` : `Desktop · ${role}`;
+    const roleLabel = data.role_label || (data.is_admin ? "Admin" : "Auditor");
+    authBadge.textContent = data.mode === "telegram" ? `@${data.username} · ${roleLabel}` : `Desktop · ${roleLabel}`;
     authBadge.classList.add("ok");
     passcodeCard.classList.add("hidden");
 
@@ -1075,6 +1164,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       updateVectorStats(data.vector_stats);
     }
     updateCounts();
+    syncBatchFromServer();
   }
 
   function updateVectorStats(vs) {
@@ -1898,7 +1988,119 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   $("btnRefreshDocs").addEventListener("click", loadDocs);
 
+  // -------- TAB 4: PERSISTENT LOGS & HISTORY --------
+  async function loadPersistentLogs() {
+    if (!session.authenticated) return;
+    const resp = await fetch("/api/logs", { headers: authHeaders() });
+    const data = await resp.json();
+    if (!resp.ok) {
+      $("persistentLogsArea").textContent = data.error || "Failed to load logs.";
+      return;
+    }
+    $("logScopeBadge").textContent = data.scope === "all" ? "Department-Wide" : "My Activity";
+
+    const hist = data.history || [];
+    if (!hist.length) {
+      $("historyArea").textContent = "No findings analyzed yet.";
+    } else {
+      const hBox = $("historyArea");
+      hBox.innerHTML = "";
+      hist.slice(0, 15).forEach((h, idx) => {
+        const div = document.createElement("div");
+        div.className = "cite-card";
+        const sev = (h.risk_severity || "").split("—")[0].trim() || "Medium";
+        const sevCls = sev.toLowerCase().includes("high") ? "high" : (sev.toLowerCase().includes("low") ? "low" : "medium");
+        div.innerHTML = `
+          <div class="row" style="justify-content:space-between;">
+            <div class="row"><span class="chip ${sevCls}">${escapeHtml(sev)}</span><span class="chip info">${escapeHtml(h.audit_area || "General")}</span></div>
+            <span class="muted" style="font-size:11px;">${escapeHtml(h.saved_at || "")}</span>
+          </div>
+          <div style="margin-top:5px;font-weight:700;">${escapeHtml(h.finding_title || (h.condition || "").slice(0, 90))}</div>
+          <div class="muted" style="margin-top:3px;">${escapeHtml((h.condition || "").slice(0, 180))}</div>
+          <div class="row" style="margin-top:7px;">
+            <button class="sm ghost h-open" data-i="${idx}">🔍 Open</button>
+            <button class="sm emerald h-batch" data-i="${idx}">➕ Add to Batch</button>
+          </div>
+        `;
+        div.querySelector(".h-open").addEventListener("click", () => {
+          currentReport = h;
+          currentSources = [];
+          renderReport(h, []);
+          switchTab("analyzer");
+        });
+        div.querySelector(".h-batch").addEventListener("click", () => {
+          const arr = loadBatch();
+          if (!arr.some(r => r.condition === h.condition && r.criteria === h.criteria)) {
+            arr.push(h);
+            saveBatch(arr);
+          }
+        });
+        hBox.appendChild(div);
+      });
+    }
+
+    const logs = data.logs || [];
+    if (!logs.length) {
+      $("persistentLogsArea").textContent = "No activity logs recorded yet.";
+    } else {
+      $("persistentLogsArea").innerHTML = logs.slice(0, 80).map(l => `
+        <div class="cite-card" style="padding:7px 9px;">
+          <div class="row" style="justify-content:space-between;">
+            <b>${escapeHtml(l.action || "")}</b>
+            <span class="muted" style="font-size:11px;">${escapeHtml(l.ts || "")}</span>
+          </div>
+          <div class="muted" style="font-size:11.5px;">@${escapeHtml(l.username || "")} (${escapeHtml(l.role || "")}) · ${escapeHtml(l.status || "OK")}</div>
+          ${l.detail ? `<div style="font-size:12px;margin-top:2px;">${escapeHtml(l.detail)}</div>` : ""}
+        </div>
+      `).join("");
+    }
+  }
+  $("btnRefreshLogs").addEventListener("click", loadPersistentLogs);
+
   // -------- TAB 5: USERS & ACCESS (ADMIN ONLY) --------
+  function renderRoleMatrix(roles, permKeys) {
+    const box = $("roleMatrixArea");
+    if (!roles || !roles.length || !permKeys) {
+      box.textContent = "No roles loaded.";
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="annex-tbl"><thead><tr><th>Audit Role</th>`;
+    permKeys.forEach(pk => { html += `<th>${escapeHtml(pk.label)}</th>`; });
+    html += `</tr></thead><tbody>`;
+    roles.forEach(r => {
+      html += `<tr><td><b>${escapeHtml(r.label)}</b><div class="muted" style="font-size:10.5px;">${escapeHtml(r.tier)}</div></td>`;
+      permKeys.forEach(pk => {
+        const checked = r.permissions?.[pk.key] ? "checked" : "";
+        const disabled = (r.code === "admin" || r.code === "chief_audit_officer" || r.code === "audit_director") ? "disabled" : "";
+        html += `<td style="text-align:center;"><input type="checkbox" class="rm-chk" data-role="${escapeHtml(r.code)}" data-perm="${escapeHtml(pk.key)}" ${checked} ${disabled} /></td>`;
+      });
+      html += `</tr>`;
+    });
+    html += `</tbody></table></div>`;
+    box.innerHTML = html;
+
+    box.querySelectorAll("input.rm-chk").forEach(chk => {
+      chk.addEventListener("change", async () => {
+        const roleCode = chk.dataset.role;
+        const roleObj = roles.find(x => x.code === roleCode);
+        if (!roleObj) return;
+        const nextPerms = { ...(roleObj.permissions || {}), [chk.dataset.perm]: chk.checked };
+        const resp = await fetch("/api/roles", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ role: roleCode, permissions: nextPerms }),
+        });
+        const res = await resp.json();
+        if (resp.ok) {
+          roleObj.permissions = nextPerms;
+          const st = $("userStatus");
+          st.classList.remove("hidden");
+          st.textContent = `✅ Updated permission matrix for ${roleObj.label}.`;
+        }
+      });
+    });
+  }
+
   function renderUsers(users) {
     if (!users || !users.length) {
       $("usersArea").textContent = "No authorized users configured.";
@@ -1906,23 +2108,24 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
     let html = "";
     for (const u of users) {
-      const isAdm = u.role === "admin";
+      const isAdm = Boolean(u.is_admin);
       const badgeCls = isAdm ? "chip gold" : "chip low";
-      const badgeTxt = isAdm ? "👑 ADMIN" : "👤 AUDITOR";
+      const roleLbl = u.role_label || u.role || "Auditor";
+      const badgeTxt = isAdm ? `👑 ${roleLbl}` : `👤 ${roleLbl}`;
       const srcTxt = u.source === "env" ? "Env Config" : (u.source === "env+db" ? "Env + DB" : "Added by Admin");
       const canEdit = !(u.source === "env" && isAdm);
-      const toggleRole = isAdm ? "auditor" : "admin";
-      const toggleLbl = isAdm ? "Set Auditor" : "Promote Admin";
+      const toggleAdmin = !isAdm;
+      const toggleLbl = isAdm ? "Remove Admin" : "Grant Admin";
       html += `<div class="doc-card">
         <div class="row" style="justify-content:space-between;">
           <div class="doc-title" style="margin:0;">${escapeHtml(u.label || `User ${u.user_id}`)}</div>
-          <span class="${badgeCls}">${badgeTxt}</span>
+          <span class="${badgeCls}">${escapeHtml(badgeTxt)}</span>
         </div>
-        <div class="doc-fn">Telegram ID: <code>${u.user_id}</code> · ${escapeHtml(srcTxt)}${u.added_at ? " · " + escapeHtml(u.added_at) : ""}</div>
+        <div class="doc-fn">Telegram ID: <code>${u.user_id}</code>${u.unit ? " · Unit: <b>" + escapeHtml(u.unit) + "</b>" : ""} · ${escapeHtml(srcTxt)}${u.added_at ? " · " + escapeHtml(u.added_at) : ""}</div>
         <div class="doc-meta">
-          <span class="chip info">${isAdm ? "Full Access + Upload & Users" : "Analyzer + Annexes + Batch"}</span>
+          <span class="chip info">${escapeHtml(u.tier || "Audit Team")}</span>
           <div class="row">
-            ${canEdit ? `<button class="sm ghost u-role" data-uid="${u.user_id}" data-role="${toggleRole}" data-lbl="${encodeURIComponent(u.label || "")}">${toggleLbl}</button>` : ""}
+            ${canEdit ? `<button class="sm ghost u-adm" data-uid="${u.user_id}" data-role="${escapeHtml(u.role)}" data-adm="${toggleAdmin}" data-lbl="${encodeURIComponent(u.label || "")}" data-unit="${encodeURIComponent(u.unit || "")}">${toggleLbl}</button>` : ""}
             ${u.removable ? `<button class="del u-del" data-uid="${u.user_id}">Revoke</button>` : ""}
           </div>
         </div>
@@ -1930,9 +2133,15 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
     $("usersArea").innerHTML = html;
 
-    $("usersArea").querySelectorAll("button.u-role").forEach(btn => {
+    $("usersArea").querySelectorAll("button.u-adm").forEach(btn => {
       btn.addEventListener("click", async () => {
-        await upsertUser(Number(btn.dataset.uid), btn.dataset.role, decodeURIComponent(btn.dataset.lbl || ""));
+        await upsertUser(
+          Number(btn.dataset.uid),
+          btn.dataset.role,
+          decodeURIComponent(btn.dataset.lbl || ""),
+          decodeURIComponent(btn.dataset.unit || ""),
+          btn.dataset.adm === "true"
+        );
       });
     });
     $("usersArea").querySelectorAll("button.u-del").forEach(btn => {
@@ -1956,22 +2165,30 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const data = await resp.json();
     if (!resp.ok) { $("usersArea").textContent = data.error || "Failed to load users."; return; }
     renderUsers(data.users || []);
+    renderRoleMatrix(data.roles || [], data.permission_keys || []);
   }
 
-  async function upsertUser(uid, role, label) {
+  async function upsertUser(uid, role, label, unit = "", isAdmin = null) {
     const st = $("userStatus");
     st.classList.remove("hidden");
     st.textContent = "Saving access permissions...";
+    const body = { user_id: uid, role, label, unit };
+    if (isAdmin !== null) body.is_admin = isAdmin;
     const resp = await fetch("/api/users", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ user_id: uid, role, label }),
+      body: JSON.stringify(body),
     });
     const data = await resp.json();
     if (!resp.ok) { st.textContent = `❌ ${data.error || "Failed to save user."}`; return; }
-    st.textContent = `✅ Saved Telegram ID ${uid} as ${role === "admin" ? "Additional Admin" : "Audit User"}.`;
+    st.textContent = `✅ Saved Telegram ID ${uid} as ${data.user?.role || role}${unit ? " (" + unit + ")" : ""}.`;
     renderUsers(data.users || []);
   }
+
+  $("newUserRole").addEventListener("change", () => {
+    const r = $("newUserRole").value;
+    $("newUserAdmin").checked = ["audit_director", "chief_audit_officer", "admin"].includes(r);
+  });
 
   $("btnSaveUser").addEventListener("click", async () => {
     const uid = Number($("newUserId").value.trim());
@@ -1980,9 +2197,16 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       $("userStatus").textContent = "Please enter a valid numeric Telegram User ID.";
       return;
     }
-    await upsertUser(uid, $("newUserRole").value, $("newUserLabel").value.trim());
+    await upsertUser(
+      uid,
+      $("newUserRole").value,
+      $("newUserLabel").value.trim(),
+      $("newUserUnit").value.trim(),
+      $("newUserAdmin").checked
+    );
     $("newUserId").value = "";
     $("newUserLabel").value = "";
+    $("newUserUnit").value = "";
   });
   $("btnRefreshUsers").addEventListener("click", loadUsers);
 

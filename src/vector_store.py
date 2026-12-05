@@ -123,6 +123,7 @@ class KnowledgeBaseStore:
             httpx.Client(timeout=30.0) if self.is_supabase else None
         )
         self._cache_lock = threading.RLock()
+        self._meta_lock = threading.Lock()
         self._cache_signature: tuple[tuple[str, str, int], ...] | None = None
         self._cache_sig_checked_at: float = 0.0
         self._cache_rows: list[dict[str, Any]] = []
@@ -321,6 +322,108 @@ class KnowledgeBaseStore:
         with self._connect() as conn:
             self._set_meta(conn, "rbac_users_v1", payload)
             conn.commit()
+
+    def _get_meta_json(self, key: str, default: Any = None, encrypted: bool = False) -> Any:
+        if self.is_supabase:
+            raw = self._get_meta(None, key)
+        else:
+            with self._connect() as conn:
+                raw = self._get_meta(conn, key)
+        if not raw:
+            return default
+        try:
+            text = self.encryptor.decrypt(raw) if encrypted else raw
+            return json.loads(text)
+        except Exception:
+            return default
+
+    def _set_meta_json(self, key: str, value: Any, encrypted: bool = False) -> None:
+        raw_json = json.dumps(value, ensure_ascii=False)
+        payload = self.encryptor.encrypt(raw_json) if encrypted else raw_json
+        if self.is_supabase:
+            self._set_meta(None, key, payload)
+            return
+        with self._connect() as conn:
+            self._set_meta(conn, key, payload)
+            conn.commit()
+
+    def get_role_permissions(self) -> dict[str, dict[str, bool]]:
+        data = self._get_meta_json("rbac_role_permissions_v1", default={}, encrypted=False)
+        return data if isinstance(data, dict) else {}
+
+    def save_role_permissions(self, overrides: dict[str, dict[str, bool]]) -> None:
+        self._set_meta_json("rbac_role_permissions_v1", overrides or {}, encrypted=False)
+
+    def get_user_batch(self, user_id: int) -> list[dict[str, Any]]:
+        if int(user_id) < 0:
+            return []
+        with self._meta_lock:
+            data = self._get_meta_json(f"user_batch_v1:{int(user_id)}", default=[], encrypted=True)
+        return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+    def save_user_batch(self, user_id: int, items: list[dict[str, Any]]) -> None:
+        if int(user_id) < 0:
+            return
+        with self._meta_lock:
+            self._set_meta_json(f"user_batch_v1:{int(user_id)}", items or [], encrypted=True)
+
+    def get_user_history(self, user_id: int) -> list[dict[str, Any]]:
+        if int(user_id) < 0:
+            return []
+        with self._meta_lock:
+            data = self._get_meta_json(f"user_history_v1:{int(user_id)}", default=[], encrypted=True)
+        return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+    def append_user_history(self, user_id: int, item: dict[str, Any], max_items: int = 25) -> list[dict[str, Any]]:
+        if int(user_id) < 0 or not isinstance(item, dict):
+            return []
+        with self._meta_lock:
+            data = self._get_meta_json(f"user_history_v1:{int(user_id)}", default=[], encrypted=True)
+            arr = [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+            entry = {
+                **item,
+                "saved_at": item.get("saved_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            }
+            arr.insert(0, entry)
+            arr = arr[:max_items]
+            self._set_meta_json(f"user_history_v1:{int(user_id)}", arr, encrypted=True)
+            return arr
+
+    def append_audit_log(
+        self,
+        user_id: int,
+        username: str,
+        role: str,
+        action: str,
+        detail: str = "",
+        status: str = "OK",
+        max_logs: int = 400,
+    ) -> None:
+        entry = {
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "user_id": int(user_id or 0),
+            "username": str(username or "unknown")[:64],
+            "role": str(role or "auditor")[:48],
+            "action": str(action or "")[:64],
+            "status": str(status or "OK")[:24],
+            "detail": str(detail or "")[:240],
+        }
+        with self._meta_lock:
+            data = self._get_meta_json("audit_activity_logs_v1", default=[], encrypted=True)
+            arr = [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+            arr.insert(0, entry)
+            if len(arr) > max_logs:
+                arr = arr[:max_logs]
+            self._set_meta_json("audit_activity_logs_v1", arr, encrypted=True)
+
+    def get_audit_logs(self, limit: int = 150, user_id: int | None = None) -> list[dict[str, Any]]:
+        with self._meta_lock:
+            data = self._get_meta_json("audit_activity_logs_v1", default=[], encrypted=True)
+        arr = [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+        if user_id is not None:
+            uid = int(user_id)
+            arr = [x for x in arr if int(x.get("user_id") or 0) == uid]
+        return arr[: max(1, min(limit, 400))]
 
     def list_documents(self) -> list[DocumentRecord]:
         if self.is_supabase:

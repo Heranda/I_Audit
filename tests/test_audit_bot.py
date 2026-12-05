@@ -1693,6 +1693,145 @@ def test_three_deliverables_master_14_sheet_xlsx_and_xlsx_to_mgmt_docx(tmp_path:
     asyncio.run(_run_api())
 
 
+def test_persistent_batch_logs_across_restarts_and_organizational_roles(tmp_path: Path) -> None:
+    import hashlib
+    import hmac
+    import time
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlencode
+    import tornado.httpserver
+    import tornado.testing
+    import tornado.web
+    from src.audit_engine import AuditReport
+    from src.bot import AuditTelegramBot
+    from src.security import AUDIT_ROLES, AccessController, ChunkEncryptor
+    from src.web_portal import build_web_handlers
+
+    bot_token = "123456:PERSIST-RBAC-TOKEN"
+
+    def _make_init(uid: int, uname: str) -> str:
+        pairs = sorted([
+            ("auth_date", str(int(time.time()))),
+            ("query_id", "AAHdF6IQAAAAAN0XohDhrOrc"),
+            ("user", json.dumps({"id": uid, "username": uname, "first_name": uname}, separators=(",", ":"))),
+        ])
+        check = "\n".join(f"{k}={v}" for k, v in pairs)
+        sec = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+        sig = hmac.new(sec, check.encode("utf-8"), hashlib.sha256).hexdigest()
+        return urlencode(pairs + [("hash", sig)])
+
+    db_path = tmp_path / "persist.db"
+    enc = ChunkEncryptor("test-super-secret-key")
+    store1 = KnowledgeBaseStore(db_path=db_path, embedding_client=EmbeddingClient(), encryptor=enc)
+    engine1 = AuditEngine(store=store1, llm=FakeGroundedLLM())
+    logger = setup_logging(tmp_path / "persist.log")
+    settings = Settings(
+        telegram_bot_token=bot_token,
+        allowed_user_ids=set(),
+        admin_user_ids={9001},
+        admin_upload_passcode="pass999",
+        knowledge_base_dir=tmp_path,
+        db_path=db_path,
+        log_file=tmp_path / "persist.log",
+    )
+    access1 = AccessController(allowed_user_ids=set(), admin_user_ids={9001}, logger=logger)
+
+    # 1. Verify all requested organizational roles exist & assign users with units
+    expected_roles = {
+        "branch_auditor", "district_auditor", "ho_corporate_auditor", "ho_kyc_auditor",
+        "ho_finance_auditor", "audit_team_leader", "district_manager", "division_manager",
+        "audit_director", "chief_audit_officer",
+    }
+    assert expected_roles.issubset({r["code"] for r in AUDIT_ROLES})
+
+    access1.upsert_dynamic_user(2001, role="branch_auditor", label="Hana T.", unit="Bole Branch", added_by=9001)
+    access1.upsert_dynamic_user(2002, role="ho_kyc_auditor", label="Dawit B.", unit="KYC / AML Unit", added_by=9001)
+    access1.upsert_dynamic_user(2003, role="audit_team_leader", label="Kebede M.", unit="Central District", added_by=9001)
+    access1.upsert_dynamic_user(2004, role="chief_audit_officer", label="Meron S.", unit="Internal Audit Dept", added_by=9001)
+    store1.save_rbac_users(access1.export_dynamic_users())
+
+    assert not access1.is_admin(2001) and not access1.is_admin(2003)
+    assert access1.has_permission(2003, "view_all_logs") and not access1.has_permission(2001, "view_all_logs")
+    assert access1.is_admin(2004)  # CIAO defaults to Admin-level
+
+    # 2. Save batch + history + audit logs via Bot instance 1
+    bot1 = AuditTelegramBot(settings, access1, store1, engine1, logger)
+    rep = AuditReport(
+        condition="Bole Branch vault held ETB 6,000,000 over limit.",
+        criteria="Policy Sec 2.1",
+        root_cause="Delayed CIT",
+        risk_type="Operational Risk",
+        risk_severity="High — Excess cash",
+        control_gap="Operating Effectiveness Failure",
+        potential_impact="Loss exposure",
+        recommendation="Evacuate cash",
+        verification_evidence="CIT slip",
+        audit_area="2. Cash Management",
+        finding_title="Excess Cash Over Limit",
+        exposure_etb=1000000.0,
+    )
+    bot1._save_last_report(2001, rep, "Bole Branch vault excess")
+    bot1._save_basket(2001, [rep])
+    store1.append_audit_log(2001, "hana", "branch_auditor", "ANALYZE", "Bole Branch vault excess")
+    store1.append_audit_log(2002, "dawit", "ho_kyc_auditor", "ANALYZE", "Corporate KYC missing UBO")
+
+    # 3. Simulate Render restart: brand new Store, AccessController, and Bot instance!
+    store2 = KnowledgeBaseStore(db_path=db_path, embedding_client=EmbeddingClient(), encryptor=enc)
+    access2 = AccessController(allowed_user_ids=set(), admin_user_ids={9001}, logger=logger)
+    access2.load_dynamic_users(store2.get_rbac_users())
+    access2.load_role_permissions(store2.get_role_permissions())
+    engine2 = AuditEngine(store=store2, llm=FakeGroundedLLM())
+    bot2 = AuditTelegramBot(settings, access2, store2, engine2, logger)
+
+    # Batch & latest finding survive Render restart!
+    assert len(bot2._get_basket(2001)) == 1
+    assert bot2._get_basket(2001)[0].finding_title == "Excess Cash Over Limit"
+    assert bot2._get_last_report(2001) is not None
+    assert bot2._get_last_report(2001).exposure_etb == 1000000.0
+
+    # 4. Verify /api/batch, /api/logs (own vs department-wide), and /api/roles across HTTP
+    branch_init = _make_init(2001, "hana")
+    leader_init = _make_init(2003, "kebede")
+    ciao_init = _make_init(2004, "meron")
+
+    async def _run_http() -> None:
+        app = tornado.web.Application(build_web_handlers(settings, store2, logger, access=access2, engine=engine2))
+        sock, port = tornado.testing.bind_unused_port()
+        server = tornado.httpserver.HTTPServer(app)
+        server.add_sockets([sock])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def _req(path: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None):
+                r = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            st_b, d_b = await asyncio.to_thread(_req, "/api/batch", "GET", {"X-Telegram-Init-Data": branch_init})
+            assert st_b == 200 and len(d_b["batch"]) == 1 and len(d_b["history"]) == 1
+
+            # Branch auditor sees ONLY own logs; Team Leader sees department-wide logs
+            _, d_l1 = await asyncio.to_thread(_req, "/api/logs", "GET", {"X-Telegram-Init-Data": branch_init})
+            assert d_l1["scope"] == "own" and all(x["user_id"] == 2001 for x in d_l1["logs"])
+
+            _, d_l2 = await asyncio.to_thread(_req, "/api/logs", "GET", {"X-Telegram-Init-Data": leader_init})
+            assert d_l2["scope"] == "all" and any(x["user_id"] == 2002 for x in d_l2["logs"])
+
+            # CIAO updates division_manager permission via /api/roles & persists across reload
+            st_r, d_r = await asyncio.to_thread(
+                _req, "/api/roles", "POST",
+                {"X-Telegram-Init-Data": ciao_init, "Content-Type": "application/json"},
+                json.dumps({"role": "division_manager", "permissions": {"review_findings": True, "approve_reports": False}}).encode(),
+            )
+            assert st_r == 200
+            assert store2.get_role_permissions()["division_manager"]["approve_reports"] is False
+        finally:
+            server.stop()
+
+    asyncio.run(_run_http())
+
+
+
 
 
 

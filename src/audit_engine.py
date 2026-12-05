@@ -207,6 +207,66 @@ class AuditReport:
     follow_up_status: str = "Unrectified"
     mgmt_response: str = ""
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "condition": self.condition,
+            "criteria": self.criteria,
+            "root_cause": self.root_cause,
+            "risk_type": self.risk_type,
+            "risk_severity": self.risk_severity,
+            "control_gap": self.control_gap,
+            "potential_impact": self.potential_impact,
+            "recommendation": self.recommendation,
+            "verification_evidence": self.verification_evidence,
+            "annex_title": self.annex_title,
+            "annex_columns": list(self.annex_columns),
+            "annex_rows": [list(r) for r in self.annex_rows],
+            "audit_area": self.audit_area,
+            "finding_title": self.finding_title,
+            "exposure_etb": self.exposure_etb,
+            "action_owner": self.action_owner,
+            "target_due_date": self.target_due_date,
+            "follow_up_status": self.follow_up_status,
+            "mgmt_response": self.mgmt_response,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> "AuditReport":
+        raw_cols = data.get("annex_columns") or []
+        raw_rows = data.get("annex_rows") or []
+        cols = [str(c).strip() for c in raw_cols if str(c).strip()] if isinstance(raw_cols, list) else []
+        rows = (
+            [[str(cell or "").strip() for cell in r[: len(cols)]] for r in raw_rows if isinstance(r, list) and cols]
+            if isinstance(raw_rows, list)
+            else []
+        )
+        try:
+            exp_val = float(data.get("exposure_etb") or 0.0)  # type: ignore[arg-type]
+        except Exception:
+            exp_val = 0.0
+        return cls(
+            condition=str(data.get("condition") or "").strip(),
+            criteria=str(data.get("criteria") or "").strip(),
+            root_cause=str(data.get("root_cause") or "").strip(),
+            risk_type=str(data.get("risk_type") or "").strip(),
+            risk_severity=str(data.get("risk_severity") or "").strip(),
+            control_gap=str(data.get("control_gap") or "").strip(),
+            potential_impact=str(data.get("potential_impact") or "").strip(),
+            recommendation=str(data.get("recommendation") or "").strip(),
+            verification_evidence=str(data.get("verification_evidence") or "").strip(),
+            retrieved_chunks=[],
+            annex_title=str(data.get("annex_title") or "").strip(),
+            annex_columns=cols,
+            annex_rows=rows,
+            audit_area=str(data.get("audit_area") or "").strip(),
+            finding_title=str(data.get("finding_title") or "").strip(),
+            exposure_etb=exp_val,
+            action_owner=str(data.get("action_owner") or "").strip(),
+            target_due_date=str(data.get("target_due_date") or "").strip(),
+            follow_up_status=str(data.get("follow_up_status") or "Unrectified").strip(),
+            mgmt_response=str(data.get("mgmt_response") or "").strip(),
+        )
+
     def _annex_text_lines(self, max_rows: int | None = None) -> list[str]:
         if not self.annex_columns or not self.annex_rows:
             return []
