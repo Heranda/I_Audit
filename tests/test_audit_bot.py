@@ -1262,6 +1262,145 @@ def test_annex_schedule_extraction_docx_table_and_xlsx_tab(tmp_path: Path) -> No
     assert "Serial No." in ax_vals and "8841" in ax_vals and "45 days" in ax_vals
 
 
+def test_admin_only_upload_library_and_dynamic_user_admin_management(tmp_path: Path) -> None:
+    import hashlib
+    import hmac
+    import time
+    from urllib.parse import urlencode
+    import tornado.httpserver
+    import tornado.testing
+    import tornado.web
+    from src.bot import AuditTelegramBot
+    from src.security import AccessController
+    from src.web_portal import build_web_handlers
+
+    bot_token = "123456:ABC-DEF-RBAC-TOKEN"
+
+    def _make_init(uid: int, uname: str) -> str:
+        pairs = sorted([
+            ("auth_date", str(int(time.time()))),
+            ("query_id", "AAHdF6IQAAAAAN0XohDhrOrc"),
+            ("user", json.dumps({"id": uid, "username": uname, "first_name": uname}, separators=(",", ":"))),
+        ])
+        check = "\n".join(f"{k}={v}" for k, v in pairs)
+        sec = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+        sig = hmac.new(sec, check.encode("utf-8"), hashlib.sha256).hexdigest()
+        return urlencode(pairs + [("hash", sig)])
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+    store = KnowledgeBaseStore(db_path=tmp_path / "rbac.db", embedding_client=EmbeddingClient())
+    store.sync_directory(kb_dir)
+    engine = AuditEngine(store=store, llm=FakeGroundedLLM())
+    logger = setup_logging(tmp_path / "rbac.log")
+    settings = Settings(
+        telegram_bot_token=bot_token,
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        allow_authorized_uploads=False,
+        admin_upload_passcode="secret",
+        knowledge_base_dir=kb_dir,
+        db_path=tmp_path / "rbac.db",
+        log_file=tmp_path / "rbac.log",
+    )
+    access = AccessController(
+        allowed_user_ids={1001},
+        admin_user_ids={9001},
+        allow_authorized_uploads=False,
+        logger=logger,
+    )
+
+    auditor_init = _make_init(1001, "auditor1")
+    admin_init = _make_init(9001, "root_admin")
+    new_aud_init = _make_init(555111, "new_auditor")
+    new_adm_init = _make_init(555222, "new_admin")
+
+    async def _run() -> None:
+        app = tornado.web.Application(build_web_handlers(settings, store, logger, access=access, engine=engine))
+        sock, port = tornado.testing.bind_unused_port()
+        server = tornado.httpserver.HTTPServer(app)
+        server.add_sockets([sock])
+        base = f"http://127.0.0.1:{port}"
+        try:
+            import urllib.error
+            import urllib.request
+
+            def _req(path: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None):
+                r = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
+                try:
+                    with urllib.request.urlopen(r, timeout=10) as resp:
+                        return resp.status, resp.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read()
+
+            # 1. Auditor blocked from Upload & Library + Users APIs, and /api/me hides vector_stats
+            st_me, raw_me = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": auditor_init})
+            assert st_me == 200 and json.loads(raw_me)["vector_stats"] is None
+            for path, meth in [("/api/docs", "GET"), ("/api/ingest-pages", "POST"), ("/api/users", "GET")]:
+                st_blk, _ = await asyncio.to_thread(_req, path, meth, {"X-Telegram-Init-Data": auditor_init}, b"{}" if meth == "POST" else None)
+                assert st_blk == 403
+
+            # 2. New users initially blocked
+            st_pre, _ = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": new_aud_init})
+            assert st_pre == 403
+
+            # 3. Root admin adds new Auditor (555111) + Additional Admin (555222)
+            st_add1, _ = await asyncio.to_thread(
+                _req, "/api/users", "POST",
+                {"X-Telegram-Init-Data": admin_init, "Content-Type": "application/json"},
+                json.dumps({"user_id": 555111, "role": "auditor", "label": "Abebe Auditor"}).encode(),
+            )
+            assert st_add1 == 200
+            st_add2, _ = await asyncio.to_thread(
+                _req, "/api/users", "POST",
+                {"X-Telegram-Init-Data": admin_init, "Content-Type": "application/json"},
+                json.dumps({"user_id": 555222, "role": "admin", "label": "Sara Admin"}).encode(),
+            )
+            assert st_add2 == 200
+
+            # 4. New auditor has /api/me 200 (is_admin=False) & blocked from /api/docs
+            st_na, raw_na = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": new_aud_init})
+            assert st_na == 200 and json.loads(raw_na)["is_admin"] is False
+            st_na_docs, _ = await asyncio.to_thread(_req, "/api/docs", "GET", {"X-Telegram-Init-Data": new_aud_init})
+            assert st_na_docs == 403
+
+            # 5. Additional Admin has /api/me (is_admin=True), /api/docs (200), and /api/users (200)
+            st_nadm, raw_nadm = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": new_adm_init})
+            assert st_nadm == 200 and json.loads(raw_nadm)["is_admin"] is True
+            st_docs, _ = await asyncio.to_thread(_req, "/api/docs", "GET", {"X-Telegram-Init-Data": new_adm_init})
+            assert st_docs == 200
+
+            # 6. Persisted in DB across fresh AccessController reload
+            reloaded = AccessController(allowed_user_ids={1001}, admin_user_ids={9001}, allow_authorized_uploads=False)
+            reloaded.load_dynamic_users(store.get_rbac_users())
+            assert reloaded.is_authorized(555111) and not reloaded.is_admin(555111)
+            assert reloaded.is_admin(555222)
+
+            # 7. Additional Admin revokes 555111, cannot remove root env admin 9001
+            st_del, _ = await asyncio.to_thread(_req, "/api/users?user_id=555111", "DELETE", {"X-Telegram-Init-Data": new_adm_init})
+            assert st_del == 200
+            st_post_del, _ = await asyncio.to_thread(_req, "/api/me", "GET", {"X-Telegram-Init-Data": new_aud_init})
+            assert st_post_del == 403
+            st_root_del, _ = await asyncio.to_thread(_req, "/api/users?user_id=9001", "DELETE", {"X-Telegram-Init-Data": new_adm_init})
+            assert st_root_del == 400
+
+            # 8. Telegram /add_user & /remove_user handler test
+            bot = AuditTelegramBot(settings, access, store, engine, logger)
+            adm_msg = SimpleNamespace(reply_text=AsyncMock())
+            adm_upd = SimpleNamespace(effective_user=SimpleNamespace(id=9001, username="root_admin"), effective_message=adm_msg)
+            await bot.cmd_add_user(adm_upd, SimpleNamespace(args=["777888", "admin", "Dawit", "Audit"]))
+            assert access.is_admin(777888)
+            assert "Additional Admin" in adm_msg.reply_text.call_args.args[0]
+            await bot.cmd_remove_user(adm_upd, SimpleNamespace(args=["777888"]))
+            assert not access.is_authorized(777888)
+        finally:
+            server.stop()
+
+    asyncio.run(_run())
+
+
+
 
 
 

@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qsl
@@ -37,7 +38,7 @@ def setup_logging(log_file: Path, level: int = logging.INFO) -> logging.Logger:
 
 
 class AccessController:
-    """Fail-closed Telegram User ID access control with Admin and Uploader RBAC."""
+    """Fail-closed Telegram User ID access control with dynamic Admin and Auditor RBAC."""
 
     def __init__(
         self,
@@ -47,11 +48,116 @@ class AccessController:
         allow_authorized_uploads: bool = True,
         logger: logging.Logger | None = None,
     ) -> None:
-        self.admin_ids: set[int] = set(admin_user_ids or [])
-        self.uploader_ids: set[int] = set(uploader_user_ids or []) | self.admin_ids
-        self.allowed_ids: set[int] = set(allowed_user_ids) | self.admin_ids | self.uploader_ids
+        self.env_admin_ids: set[int] = set(admin_user_ids or [])
+        self.env_uploader_ids: set[int] = set(uploader_user_ids or []) | self.env_admin_ids
+        self.env_allowed_ids: set[int] = set(allowed_user_ids) | self.env_admin_ids | self.env_uploader_ids
         self.allow_authorized_uploads = allow_authorized_uploads
         self.logger = logger or logging.getLogger("bank_audit_bot")
+        self.dynamic_users: dict[int, dict[str, Any]] = {}
+        self.admin_ids: set[int] = set()
+        self.uploader_ids: set[int] = set()
+        self.allowed_ids: set[int] = set()
+        self._recompute_sets()
+
+    def _recompute_sets(self) -> None:
+        dyn_admins = {uid for uid, rec in self.dynamic_users.items() if rec.get("role") == "admin"}
+        dyn_all = set(self.dynamic_users.keys())
+        self.admin_ids = self.env_admin_ids | dyn_admins
+        self.uploader_ids = self.env_uploader_ids | self.admin_ids
+        self.allowed_ids = self.env_allowed_ids | self.admin_ids | dyn_all
+
+    def load_dynamic_users(self, records: list[dict[str, Any]]) -> None:
+        loaded: dict[int, dict[str, Any]] = {}
+        for item in records or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                uid = int(item.get("user_id"))
+            except (TypeError, ValueError):
+                continue
+            if uid <= 0:
+                continue
+            role = "admin" if str(item.get("role", "")).strip().lower() == "admin" else "auditor"
+            loaded[uid] = {
+                "user_id": uid,
+                "role": role,
+                "label": str(item.get("label") or "").strip()[:80],
+                "added_by": int(item.get("added_by") or 0),
+                "added_at": str(item.get("added_at") or "").strip(),
+            }
+        self.dynamic_users = loaded
+        self._recompute_sets()
+
+    def export_dynamic_users(self) -> list[dict[str, Any]]:
+        return [
+            dict(self.dynamic_users[uid])
+            for uid in sorted(self.dynamic_users.keys())
+        ]
+
+    def upsert_dynamic_user(
+        self,
+        user_id: int,
+        role: str = "auditor",
+        label: str = "",
+        added_by: int = 0,
+    ) -> dict[str, Any]:
+        uid = int(user_id)
+        if uid <= 0:
+            raise ValueError("Telegram User ID must be a positive integer.")
+        norm_role = "admin" if str(role).strip().lower() == "admin" else "auditor"
+        if uid in self.env_admin_ids and norm_role != "admin":
+            raise ValueError("Environment-configured root Admin cannot be demoted.")
+        rec = {
+            "user_id": uid,
+            "role": norm_role,
+            "label": " ".join(str(label or "").split()).strip()[:80],
+            "added_by": int(added_by or 0),
+            "added_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        self.dynamic_users[uid] = rec
+        self._recompute_sets()
+        return dict(rec)
+
+    def remove_dynamic_user(self, user_id: int) -> bool:
+        uid = int(user_id)
+        if uid not in self.dynamic_users:
+            return False
+        del self.dynamic_users[uid]
+        self._recompute_sets()
+        return True
+
+    def list_all_users(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        all_ids = sorted(self.allowed_ids)
+        for uid in all_ids:
+            dyn = self.dynamic_users.get(uid)
+            is_env_admin = uid in self.env_admin_ids
+            is_env_allowed = uid in self.env_allowed_ids
+            if is_env_admin:
+                role = "admin"
+                source = "env"
+                removable = False
+            elif dyn is not None:
+                role = str(dyn.get("role") or "auditor")
+                source = "env+db" if is_env_allowed else "db"
+                removable = True
+            else:
+                role = "auditor"
+                source = "env"
+                removable = False
+
+            rows.append(
+                {
+                    "user_id": uid,
+                    "role": role,
+                    "label": (dyn.get("label") if dyn else "") or ("Root Admin (Env)" if is_env_admin else "Env Allowed"),
+                    "source": source,
+                    "added_by": int(dyn.get("added_by") or 0) if dyn else 0,
+                    "added_at": str(dyn.get("added_at") or "") if dyn else "",
+                    "removable": removable,
+                }
+            )
+        return rows
 
     def is_authorized(self, user_id: int | None) -> bool:
         if user_id is None:

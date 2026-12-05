@@ -339,7 +339,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       gap: 8px;
       margin-top: 10px;
     }
-    input[type="password"], input[type="text"], textarea {
+    input[type="password"], input[type="text"], input[type="number"], select, textarea {
       width: 100%;
       max-width: 100%;
       padding: 11px 12px;
@@ -350,7 +350,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       color: var(--text);
       outline: none;
     }
-    input:focus, textarea:focus {
+    input:focus, select:focus, textarea:focus {
       border-color: var(--gold);
       box-shadow: 0 0 0 3px rgba(180, 131, 44, 0.16);
     }
@@ -594,9 +594,13 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <span class="nav-lbl">Batch Tracker</span>
         <span id="batchCount" class="nav-badge">0</span>
       </button>
-      <button class="nav-btn" data-tab="library" type="button">
+      <button class="nav-btn admin-only hidden" data-tab="library" type="button">
         <span class="nav-ico">📚</span>
         <span class="nav-lbl">Upload &amp; Library</span>
+      </button>
+      <button class="nav-btn admin-only hidden" data-tab="users" type="button">
+        <span class="nav-ico">🛡️</span>
+        <span class="nav-lbl">Users &amp; Access</span>
       </button>
     </nav>
 
@@ -721,8 +725,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         </div>
       </section>
 
-      <!-- PANE 4: UPLOAD & LIBRARY -->
-      <section id="pane-library" class="hidden">
+      <!-- PANE 4: UPLOAD & LIBRARY (ADMIN ONLY) -->
+      <section id="pane-library" class="admin-only hidden">
         <div id="uploaderCard" class="card card-accent">
           <div class="card-title">🔒 Confidential Browser-Side OCR PDF Uploader</div>
           <div class="muted" style="margin-bottom:10px;">
@@ -763,6 +767,37 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           <div id="docsArea" class="muted">Loading documents...</div>
         </div>
       </section>
+
+      <!-- PANE 5: USERS & ACCESS CONTROL (ADMIN ONLY) -->
+      <section id="pane-users" class="admin-only hidden">
+        <div class="card card-accent">
+          <div class="card-title">🛡️ Add Audit User or Additional Admin</div>
+          <div class="muted" style="margin-bottom:10px;">
+            Enter a colleague's numeric <b>Telegram User ID</b> to grant immediate access to @biauditbot &amp; this Mini App.
+            If they are not yet authorized, asking them to tap <code>/start</code> on @biauditbot will display their Telegram ID.
+          </div>
+          <div class="grid-2" style="margin-top:0;">
+            <input id="newUserId" type="number" inputmode="numeric" placeholder="Telegram User ID (e.g. 512345678)" />
+            <select id="newUserRole">
+              <option value="auditor">👤 Audit User (Analyzer, Annexes, Batch)</option>
+              <option value="admin">👑 Additional Admin (Full Access + Upload &amp; Users)</option>
+            </select>
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <input id="newUserLabel" type="text" style="flex:1;min-width:180px;" placeholder="Name / Position (e.g. Abebe K. — Senior Auditor)" />
+            <button id="btnSaveUser" class="gold" type="button">➕ Grant / Update Access</button>
+          </div>
+          <div id="userStatus" class="status-toast hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">👥 Authorized Audit Team &amp; Admins</div>
+            <button id="btnRefreshUsers" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div id="usersArea" class="muted">Loading authorized users...</div>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -797,6 +832,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     annex: "📑 Extracted Annex Schedules",
     batch: "📦 Multi-Finding Batch Tracker",
     library: "📚 Confidential Policy Library",
+    users: "🛡️ Users & Access Control",
   };
 
   function closeMobileDrawer() {
@@ -820,13 +856,22 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   backdrop.addEventListener("click", closeMobileDrawer);
 
   function switchTab(name) {
+    if ((name === "library" || name === "users") && !session.is_admin) {
+      name = "analyzer";
+    }
     document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-    ["analyzer", "annex", "batch", "library"].forEach(p => {
-      $(`pane-${p}`).classList.toggle("hidden", p !== name);
+    ["analyzer", "annex", "batch", "library", "users"].forEach(p => {
+      const el = $(`pane-${p}`);
+      if (p === "library" || p === "users") {
+        el.classList.toggle("hidden", p !== name || !session.is_admin);
+      } else {
+        el.classList.toggle("hidden", p !== name);
+      }
     });
     $("pageHeading").textContent = TAB_TITLES[name] || "Audit Studio";
     closeMobileDrawer();
-    if (name === "library" && session.authenticated) loadDocs();
+    if (name === "library" && session.authenticated && session.is_admin) loadDocs();
+    if (name === "users" && session.authenticated && session.is_admin) loadUsers();
     if (name === "batch") renderBatch();
     if (name === "annex") renderAnnexTab();
   }
@@ -884,15 +929,22 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   function applySessionUI(data) {
     session = { ...data, authenticated: true };
-    const role = data.is_admin ? "Admin" : (data.can_upload ? "Uploader" : "Auditor");
+    const role = data.is_admin ? "Admin" : "Auditor";
     authBadge.textContent = data.mode === "telegram" ? `@${data.username} · ${role}` : `Desktop · ${role}`;
     authBadge.classList.add("ok");
     passcodeCard.classList.add("hidden");
 
-    document.querySelectorAll(".admin-only").forEach(el => el.classList.toggle("hidden", !data.is_admin));
+    document.querySelectorAll(".admin-only").forEach(el => {
+      if (el.id === "pane-library" || el.id === "pane-users") {
+        if (!data.is_admin) el.classList.add("hidden");
+      } else {
+        el.classList.toggle("hidden", !data.is_admin);
+      }
+    });
     document.querySelectorAll(".tg-only").forEach(el => el.classList.toggle("hidden", data.mode !== "telegram"));
-    $("uploaderCard").classList.toggle("hidden", !data.can_upload);
-    updateVectorStats(data.vector_stats);
+    if (data.is_admin) {
+      updateVectorStats(data.vector_stats);
+    }
     updateCounts();
   }
 
@@ -922,7 +974,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         return;
       }
       applySessionUI(data);
-      loadDocs();
+      if (data.is_admin) loadDocs();
     } catch (e) {
       authBadge.textContent = "Connection Error";
     }
@@ -934,7 +986,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const data = await resp.json();
     if (!resp.ok) { alert(data.error || "Invalid Passcode"); return; }
     applySessionUI(data);
-    loadDocs();
+    if (data.is_admin) loadDocs();
   });
 
   // -------- TAB 1: ANALYZER --------
@@ -1416,6 +1468,95 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   });
 
   $("btnRefreshDocs").addEventListener("click", loadDocs);
+
+  // -------- TAB 5: USERS & ACCESS (ADMIN ONLY) --------
+  function renderUsers(users) {
+    if (!users || !users.length) {
+      $("usersArea").textContent = "No authorized users configured.";
+      return;
+    }
+    let html = "";
+    for (const u of users) {
+      const isAdm = u.role === "admin";
+      const badgeCls = isAdm ? "chip gold" : "chip low";
+      const badgeTxt = isAdm ? "👑 ADMIN" : "👤 AUDITOR";
+      const srcTxt = u.source === "env" ? "Env Config" : (u.source === "env+db" ? "Env + DB" : "Added by Admin");
+      const canEdit = !(u.source === "env" && isAdm);
+      const toggleRole = isAdm ? "auditor" : "admin";
+      const toggleLbl = isAdm ? "Set Auditor" : "Promote Admin";
+      html += `<div class="doc-card">
+        <div class="row" style="justify-content:space-between;">
+          <div class="doc-title" style="margin:0;">${escapeHtml(u.label || `User ${u.user_id}`)}</div>
+          <span class="${badgeCls}">${badgeTxt}</span>
+        </div>
+        <div class="doc-fn">Telegram ID: <code>${u.user_id}</code> · ${escapeHtml(srcTxt)}${u.added_at ? " · " + escapeHtml(u.added_at) : ""}</div>
+        <div class="doc-meta">
+          <span class="chip info">${isAdm ? "Full Access + Upload & Users" : "Analyzer + Annexes + Batch"}</span>
+          <div class="row">
+            ${canEdit ? `<button class="sm ghost u-role" data-uid="${u.user_id}" data-role="${toggleRole}" data-lbl="${encodeURIComponent(u.label || "")}">${toggleLbl}</button>` : ""}
+            ${u.removable ? `<button class="del u-del" data-uid="${u.user_id}">Revoke</button>` : ""}
+          </div>
+        </div>
+      </div>`;
+    }
+    $("usersArea").innerHTML = html;
+
+    $("usersArea").querySelectorAll("button.u-role").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await upsertUser(Number(btn.dataset.uid), btn.dataset.role, decodeURIComponent(btn.dataset.lbl || ""));
+      });
+    });
+    $("usersArea").querySelectorAll("button.u-del").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const uid = Number(btn.dataset.uid);
+        if (!confirm(`Revoke access for Telegram ID ${uid}?`)) return;
+        const resp = await fetch(`/api/users?user_id=${uid}`, { method: "DELETE", headers: authHeaders() });
+        const data = await resp.json();
+        const st = $("userStatus");
+        st.classList.remove("hidden");
+        if (!resp.ok) { st.textContent = data.error || "Could not revoke user."; return; }
+        st.textContent = `🗑️ Revoked access for Telegram ID ${uid}.`;
+        renderUsers(data.users || []);
+      });
+    });
+  }
+
+  async function loadUsers() {
+    if (!session.is_admin) return;
+    const resp = await fetch("/api/users", { headers: authHeaders() });
+    const data = await resp.json();
+    if (!resp.ok) { $("usersArea").textContent = data.error || "Failed to load users."; return; }
+    renderUsers(data.users || []);
+  }
+
+  async function upsertUser(uid, role, label) {
+    const st = $("userStatus");
+    st.classList.remove("hidden");
+    st.textContent = "Saving access permissions...";
+    const resp = await fetch("/api/users", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ user_id: uid, role, label }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) { st.textContent = `❌ ${data.error || "Failed to save user."}`; return; }
+    st.textContent = `✅ Saved Telegram ID ${uid} as ${role === "admin" ? "Additional Admin" : "Audit User"}.`;
+    renderUsers(data.users || []);
+  }
+
+  $("btnSaveUser").addEventListener("click", async () => {
+    const uid = Number($("newUserId").value.trim());
+    if (!uid || uid <= 0) {
+      $("userStatus").classList.remove("hidden");
+      $("userStatus").textContent = "Please enter a valid numeric Telegram User ID.";
+      return;
+    }
+    await upsertUser(uid, $("newUserRole").value, $("newUserLabel").value.trim());
+    $("newUserId").value = "";
+    $("newUserLabel").value = "";
+  });
+  $("btnRefreshUsers").addEventListener("click", loadUsers);
+
   $("dropZone").addEventListener("click", () => $("fileInput").click());
   $("fileInput").addEventListener("change", () => handleFiles($("fileInput").files));
   $("dropZone").addEventListener("dragover", e => { e.preventDefault(); $("dropZone").classList.add("drag"); });

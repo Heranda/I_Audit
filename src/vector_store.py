@@ -299,6 +299,29 @@ class KnowledgeBaseStore:
             (key, value),
         )
 
+    def get_rbac_users(self) -> list[dict[str, Any]]:
+        if self.is_supabase:
+            raw = self._get_meta(None, "rbac_users_v1")
+        else:
+            with self._connect() as conn:
+                raw = self._get_meta(conn, "rbac_users_v1")
+        if not raw:
+            return []
+        try:
+            data = json.loads(raw)
+            return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def save_rbac_users(self, users: list[dict[str, Any]]) -> None:
+        payload = json.dumps(users, ensure_ascii=False)
+        if self.is_supabase:
+            self._set_meta(None, "rbac_users_v1", payload)
+            return
+        with self._connect() as conn:
+            self._set_meta(conn, "rbac_users_v1", payload)
+            conn.commit()
+
     def list_documents(self) -> list[DocumentRecord]:
         if self.is_supabase:
             resp = self._sb_request(

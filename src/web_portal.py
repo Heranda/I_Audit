@@ -44,6 +44,7 @@ def _authorize_portal(
     action: str,
     require_admin: bool = False,
     require_uploader: bool = False,
+    store: KnowledgeBaseStore | None = None,
 ) -> dict[str, Any] | None:
     """Authenticate either via signed Telegram Mini App initData OR Admin Upload Passcode."""
     init_data = handler.request.headers.get("X-Telegram-Init-Data", "").strip()
@@ -63,6 +64,11 @@ def _authorize_portal(
                 uploader_user_ids=settings.uploader_user_ids,
                 allow_authorized_uploads=settings.allow_authorized_uploads,
             )
+            if store is not None:
+                try:
+                    access.load_dynamic_users(store.get_rbac_users())
+                except Exception:
+                    pass
 
         ok = access.check_and_log(
             uid,
@@ -180,10 +186,10 @@ class MeApiHandler(tornado.web.RequestHandler):
         self.set_header("Content-Type", "application/json; charset=utf-8")
 
     async def get(self) -> None:
-        auth = _authorize_portal(self, self.app_settings, self.access, "me")
+        auth = _authorize_portal(self, self.app_settings, self.access, "me", store=self.store)
         if auth is None:
             return
-        vec_stats = await asyncio.to_thread(self.store.get_vector_stats)
+        vec_stats = await asyncio.to_thread(self.store.get_vector_stats) if auth["is_admin"] else None
         self.finish(
             json.dumps(
                 {
@@ -217,7 +223,7 @@ class DocsApiHandler(tornado.web.RequestHandler):
         self.set_header("Content-Type", "application/json; charset=utf-8")
 
     async def get(self) -> None:
-        auth = _authorize_portal(self, self.app_settings, self.access, "list_docs")
+        auth = _authorize_portal(self, self.app_settings, self.access, "list_docs", require_admin=True, store=self.store)
         if auth is None:
             return
         docs = await asyncio.to_thread(self.store.list_documents)
@@ -298,7 +304,7 @@ class IngestPagesHandler(tornado.web.RequestHandler):
         self.set_header("Content-Type", "application/json; charset=utf-8")
 
     async def post(self) -> None:
-        auth = _authorize_portal(self, self.app_settings, self.access, "ingest_pages", require_uploader=True)
+        auth = _authorize_portal(self, self.app_settings, self.access, "ingest_pages", require_admin=True, store=self.store)
         if auth is None:
             return
 
@@ -401,13 +407,131 @@ class BackfillVectorsHandler(tornado.web.RequestHandler):
         self.set_header("Content-Type", "application/json; charset=utf-8")
 
     async def post(self) -> None:
-        auth = _authorize_portal(self, self.app_settings, self.access, "backfill_vectors", require_admin=True)
+        auth = _authorize_portal(self, self.app_settings, self.access, "backfill_vectors", require_admin=True, store=self.store)
         if auth is None:
             return
         res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 80, 20, 0.0)
         vec_stats = await asyncio.to_thread(self.store.get_vector_stats)
         self.logger.info("WEB_PORTAL | BACKFILL_VECTORS | by=%s | %s", auth["username"], res)
         self.finish(json.dumps({**res, "vector_stats": vec_stats}))
+
+
+class UsersApiHandler(tornado.web.RequestHandler):
+    """Admin-only RBAC management: list, add/promote Audit Users & Additional Admins, or revoke access."""
+
+    def initialize(
+        self,
+        settings: Settings,
+        store: KnowledgeBaseStore,
+        logger: logging.Logger,
+        access: AccessController | None = None,
+        engine: AuditEngine | None = None,
+        bot: Any = None,
+    ) -> None:
+        self.app_settings = settings
+        self.store = store
+        self.logger = logger
+        self.access = access
+
+    def set_default_headers(self) -> None:
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+
+    def _ensure_access(self) -> AccessController:
+        if self.access is not None:
+            return self.access
+        ctrl = AccessController(
+            allowed_user_ids=self.app_settings.allowed_user_ids,
+            admin_user_ids=self.app_settings.admin_user_ids,
+            uploader_user_ids=self.app_settings.uploader_user_ids,
+            allow_authorized_uploads=self.app_settings.allow_authorized_uploads,
+            logger=self.logger,
+        )
+        try:
+            ctrl.load_dynamic_users(self.store.get_rbac_users())
+        except Exception:
+            pass
+        self.access = ctrl
+        return ctrl
+
+    async def get(self) -> None:
+        auth = _authorize_portal(self, self.app_settings, self.access, "list_users", require_admin=True, store=self.store)
+        if auth is None:
+            return
+        ctrl = self._ensure_access()
+        self.finish(json.dumps({"users": ctrl.list_all_users()}))
+
+    async def post(self) -> None:
+        auth = _authorize_portal(self, self.app_settings, self.access, "upsert_user", require_admin=True, store=self.store)
+        if auth is None:
+            return
+        ctrl = self._ensure_access()
+        try:
+            payload: dict[str, Any] = json.loads(self.request.body.decode("utf-8"))
+        except Exception:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Invalid JSON payload."}))
+            return
+
+        raw_uid = str(payload.get("user_id") or "").strip()
+        if not raw_uid.isdigit() or int(raw_uid) <= 0:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Telegram User ID must be a positive number."}))
+            return
+        target_uid = int(raw_uid)
+        role = str(payload.get("role") or "auditor").strip().lower()
+        if role not in ("auditor", "admin"):
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Role must be 'auditor' or 'admin'."}))
+            return
+        label = str(payload.get("label") or "").strip()
+
+        try:
+            rec = ctrl.upsert_dynamic_user(
+                user_id=target_uid,
+                role=role,
+                label=label,
+                added_by=int(auth.get("user_id") or 0),
+            )
+            await asyncio.to_thread(self.store.save_rbac_users, ctrl.export_dynamic_users())
+        except ValueError as exc:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": str(exc)}))
+            return
+
+        self.logger.info(
+            "WEB_PORTAL | RBAC_UPSERT | target=%d | role=%s | label=%s | by=%s",
+            target_uid,
+            role,
+            label,
+            auth["username"],
+        )
+        self.finish(json.dumps({"ok": True, "user": rec, "users": ctrl.list_all_users()}))
+
+    async def delete(self) -> None:
+        auth = _authorize_portal(self, self.app_settings, self.access, "remove_user", require_admin=True, store=self.store)
+        if auth is None:
+            return
+        ctrl = self._ensure_access()
+        raw_uid = self.get_query_argument("user_id", default="").strip()
+        if not raw_uid.isdigit() or int(raw_uid) <= 0:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Missing or invalid user_id query parameter."}))
+            return
+        target_uid = int(raw_uid)
+        if target_uid == int(auth.get("user_id") or 0):
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "You cannot remove your own active admin session."}))
+            return
+        if target_uid in ctrl.env_admin_ids:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"error": "Environment-configured root Admins cannot be removed here."}))
+            return
+
+        removed = ctrl.remove_dynamic_user(target_uid)
+        if removed:
+            await asyncio.to_thread(self.store.save_rbac_users, ctrl.export_dynamic_users())
+        self.logger.info("WEB_PORTAL | RBAC_REMOVE | target=%d | removed=%s | by=%s", target_uid, removed, auth["username"])
+        self.finish(json.dumps({"ok": True, "removed": removed, "users": ctrl.list_all_users()}))
 
 
 class AnalyzeApiHandler(tornado.web.RequestHandler):
@@ -643,6 +767,7 @@ def build_web_handlers(
         (r"/admin-upload/?", AdminUploadPageHandler),
         (r"/api/me/?", MeApiHandler, deps),
         (r"/api/docs/?", DocsApiHandler, deps),
+        (r"/api/users/?", UsersApiHandler, deps),
         (r"/api/ingest-pages/?", IngestPagesHandler, deps),
         (r"/api/backfill-vectors/?", BackfillVectorsHandler, deps),
         (r"/api/analyze/?", AnalyzeApiHandler, deps),

@@ -243,7 +243,16 @@ class AuditTelegramBot:
                     parse_mode=ParseMode.HTML,
                 )
             else:
-                await update.effective_message.reply_text(ACCESS_DENIED_MSG, parse_mode=ParseMode.HTML)
+                id_hint = (
+                    f"\n\nYour Telegram ID: <code>{user_id}</code> "
+                    "(Share this ID with your Internal Audit Administrator to request access.)"
+                    if user_id
+                    else ""
+                )
+                await update.effective_message.reply_text(
+                    ACCESS_DENIED_MSG + id_hint,
+                    parse_mode=ParseMode.HTML,
+                )
         return False
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -262,8 +271,12 @@ class AuditTelegramBot:
             else ""
         )
         admin_lines = (
-            "\n• /reload — Sync PDFs in server folder\n"
-            "• /delete_doc &lt;filename.pdf&gt; — Remove an indexed document"
+            "\n• /list_docs — (Admin) View indexed policy titles &amp; page counts\n"
+            "• /users — (Admin) List authorized audit users &amp; admins\n"
+            "• /add_user &lt;id&gt; [auditor|admin] [name] — (Admin) Add/promote user or admin\n"
+            "• /remove_user &lt;id&gt; — (Admin) Revoke user/admin access\n"
+            "• /reload — (Admin) Sync PDFs in server folder\n"
+            "• /delete_doc &lt;filename.pdf&gt; — (Admin) Remove an indexed document"
             if is_admin
             else ""
         )
@@ -277,12 +290,12 @@ class AuditTelegramBot:
             "1. Condition\n2. Criteria\n3. Root Cause\n4. Risk Type\n"
             "5. Risk / Severity Level\n6. Control Gap Classification\n"
             "7. Potential Impact / Exposure\n8. Recommendation &amp; Action Plan\n"
-            "9. Verification Evidence for Closure\n\n"
+            "9. Verification Evidence for Closure\n"
+            "+ Dynamic Structured <b>Annex Schedules</b> (Dr/Cr, Suspense Aging, Cash Excess)\n\n"
             "After each analysis, tap the buttons below the report to export a formatted "
             "<b>Word Working Paper (.docx)</b> or <b>Excel Issue Tracker (.xlsx)</b>.\n\n"
             "<b>Commands:</b>\n"
-            "• /portal — Open the Audit Mini App (Analyzer, Batch &amp; PDF Upload)\n"
-            "• /list_docs — View indexed policy titles &amp; page counts (files stay confidential)\n"
+            "• /portal — Open the Audit Mini App (Analyzer, Annexes &amp; Batch Tracker)\n"
             "• /search &lt;keywords&gt; — Look up policy citations &amp; pages\n"
             "• /export_docx — Export your latest finding as a Word Working Paper\n"
             "• /export_xlsx — Export your latest finding as an Excel Issue Tracker\n"
@@ -302,13 +315,22 @@ class AuditTelegramBot:
                 "🌐 <b>Audit Mini App</b> requires an HTTPS <code>WEBHOOK_URL</code> (active automatically on Render).",
             )
             return
+        uid = update.effective_user.id if update.effective_user else None
+        is_admin = self.access.is_admin(uid)
+        admin_portal_lines = (
+            "\n• <b>📚 Upload &amp; Library</b> — (Admin) Confidential browser-side OCR PDF upload &amp; doc management\n"
+            "• <b>🛡️ Users &amp; Access</b> — (Admin) Add or manage Audit Users &amp; Additional Admins"
+            if is_admin
+            else ""
+        )
         await self._reply_chunks(
             update,
             "🌐 <b>Bank Internal Audit Mini App</b>\n\n"
             "Tap below to open the unified in-Telegram workspace:\n"
             "• <b>🔍 Audit Analyzer</b> — Analyze findings &amp; inspect page citations\n"
-            "• <b>📦 Batch Tracker</b> — Combine findings into .docx / .xlsx exports\n"
-            "• <b>📚 Upload &amp; Library</b> — Confidential browser-side OCR PDF upload &amp; doc management",
+            "• <b>📑 Annex Schedules</b> — Structured Dr/Cr, Suspense Aging &amp; Cash Excess tables\n"
+            "• <b>📦 Batch Tracker</b> — Combine findings into .docx / .xlsx exports"
+            f"{admin_portal_lines}",
             reply_markup=markup,
         )
 
@@ -335,7 +357,7 @@ class AuditTelegramBot:
         await self._reply_chunks(update, msg, reply_markup=self._mini_app_markup())
 
     async def cmd_list_docs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not await self._require_auth(update, "/list_docs"):
+        if not await self._require_auth(update, "/list_docs", admin=True):
             return
 
         docs = await asyncio.to_thread(self.store.list_documents)
@@ -627,6 +649,94 @@ class AuditTelegramBot:
         task = context.application.create_task(_run_backfill())
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+
+    async def cmd_users(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/users", admin=True):
+            return
+        users = self.access.list_all_users()
+        lines = [f"🛡️ <b>Authorized Audit Users &amp; Admins ({len(users)}):</b>\n"]
+        for u in users:
+            badge = "👑 ADMIN" if u["role"] == "admin" else "👤 AUDITOR"
+            lbl = html.escape(str(u.get("label") or ""))
+            src = html.escape(str(u.get("source") or "env"))
+            lines.append(f"• <code>{u['user_id']}</code> — {badge} | {lbl} <i>({src})</i>")
+        lines.append(
+            "\n<b>Manage from Telegram:</b>\n"
+            "• <code>/add_user 123456789 auditor Abebe K.</code>\n"
+            "• <code>/add_user 987654321 admin Sara M.</code>\n"
+            "• <code>/remove_user 123456789</code>"
+        )
+        await self._reply_chunks(update, "\n".join(lines))
+
+    async def cmd_add_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/add_user", admin=True):
+            return
+        if not update.effective_message:
+            return
+        args = list(context.args or [])
+        if not args or not args[0].isdigit():
+            await update.effective_message.reply_text(
+                "Usage:\n"
+                "• <code>/add_user 123456789 auditor Full Name</code>\n"
+                "• <code>/add_user 987654321 admin Full Name</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        target_uid = int(args[0])
+        role = "auditor"
+        label_parts = args[1:]
+        if label_parts and label_parts[0].lower() in ("auditor", "user", "admin"):
+            role = "admin" if label_parts[0].lower() == "admin" else "auditor"
+            label_parts = label_parts[1:]
+        label = " ".join(label_parts).strip()
+        actor_uid = update.effective_user.id if update.effective_user else 0
+        try:
+            rec = self.access.upsert_dynamic_user(target_uid, role=role, label=label, added_by=actor_uid)
+            await asyncio.to_thread(self.store.save_rbac_users, self.access.export_dynamic_users())
+        except Exception as exc:
+            await update.effective_message.reply_text(f"❌ Could not update user: {html.escape(str(exc))}", parse_mode=ParseMode.HTML)
+            return
+
+        role_txt = "Additional Admin 👑" if rec["role"] == "admin" else "Audit User 👤"
+        lbl_txt = f" ({html.escape(rec['label'])})" if rec["label"] else ""
+        await update.effective_message.reply_text(
+            f"✅ <b>Access Granted:</b> <code>{target_uid}</code>{lbl_txt}\n"
+            f"Role: <b>{role_txt}</b> — active immediately and saved permanently.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def cmd_remove_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._require_auth(update, "/remove_user", admin=True):
+            return
+        if not update.effective_message:
+            return
+        args = list(context.args or [])
+        if not args or not args[0].isdigit():
+            await update.effective_message.reply_text(
+                "Usage: <code>/remove_user 123456789</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        target_uid = int(args[0])
+        actor_uid = update.effective_user.id if update.effective_user else 0
+        if target_uid == actor_uid:
+            await update.effective_message.reply_text("⚠️ You cannot remove your own active admin account.")
+            return
+        if target_uid in self.access.env_admin_ids:
+            await update.effective_message.reply_text("⚠️ Environment-configured root Admins cannot be removed via chat.")
+            return
+        removed = self.access.remove_dynamic_user(target_uid)
+        if removed:
+            await asyncio.to_thread(self.store.save_rbac_users, self.access.export_dynamic_users())
+            await update.effective_message.reply_text(
+                f"🗑️ Revoked dynamic access for <code>{target_uid}</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await update.effective_message.reply_text(
+                f"ℹ️ User <code>{target_uid}</code> was not in the dynamic access list.",
+                parse_mode=ParseMode.HTML,
+            )
 
     async def _run_pdf_ingestion_job(
         self,
@@ -1158,6 +1268,9 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("clear_batch", "Clear saved findings in your current batch"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
         BotCommand("backfill_vectors", "(Admin) Generate semantic vectors for existing docs"),
+        BotCommand("users", "(Admin) View authorized audit users & admins"),
+        BotCommand("add_user", "(Admin) Add or promote an audit user or admin"),
+        BotCommand("remove_user", "(Admin) Revoke dynamic user/admin access"),
         BotCommand("delete_doc", "(Admin) Remove an indexed document"),
         BotCommand("reload", "(Admin) Sync server knowledge_base folder"),
     ]
@@ -1251,6 +1364,14 @@ def run_telegram_bot(
         allow_authorized_uploads=settings.allow_authorized_uploads,
         logger=logger,
     )
+    try:
+        dyn_users = store.get_rbac_users()
+        if dyn_users:
+            access.load_dynamic_users(dyn_users)
+            logger.info("Loaded %d dynamic RBAC user(s) from database.", len(dyn_users))
+    except Exception as exc:
+        logger.warning("Could not load dynamic RBAC users at startup: %s", exc)
+
     bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
 
     async def _post_init(application: Application) -> None:
@@ -1271,6 +1392,9 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("reload", bot_handler.cmd_reload))
     app.add_handler(CommandHandler("rename_doc", bot_handler.cmd_rename_doc))
     app.add_handler(CommandHandler("backfill_vectors", bot_handler.cmd_backfill_vectors))
+    app.add_handler(CommandHandler("users", bot_handler.cmd_users))
+    app.add_handler(CommandHandler("add_user", bot_handler.cmd_add_user))
+    app.add_handler(CommandHandler("remove_user", bot_handler.cmd_remove_user))
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
