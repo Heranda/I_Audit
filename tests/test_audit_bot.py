@@ -1028,7 +1028,7 @@ def test_dual_llm_fallback_and_embedding_quota_circuit_breaker(tmp_path: Path) -
     store_lex.sync_directory(kb_dir)
     emb._cooldown_until = 0.0
     store_lex.embedding_client = emb
-    bf = store_lex.backfill_missing_embeddings()
+    bf = store_lex.backfill_missing_embeddings(max_chunks=200, batch_size=20)
     assert bf["updated"] > 0 and bf["remaining"] == 0 and bf["status"] == "complete"
     hits = store_lex.search("teller cash limit overnight", top_k=3)
     assert hits and hits[0].semantic_score > 0

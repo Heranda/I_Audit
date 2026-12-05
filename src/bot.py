@@ -161,6 +161,7 @@ class AuditTelegramBot:
         self._pending_clarifications: dict[int, dict[str, object]] = {}
         self._active_uploads: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
+        self._backfill_running: bool = False
 
     def _report_keyboard(self, user_id: int) -> InlineKeyboardMarkup:
         return _export_keyboard(len(self._audit_baskets.get(user_id, [])))
@@ -494,18 +495,92 @@ class AuditTelegramBot:
                 parse_mode=ParseMode.HTML,
             )
             return
+        if self._backfill_running:
+            await update.effective_message.reply_text(
+                "⏳ Semantic vector indexing is already running in the background. You can keep using the bot normally!"
+            )
+            return
 
         status_msg = await update.effective_message.reply_text(
-            "⚡ Generating Gemini semantic vectors for existing chunks (safe batching)..."
+            "⚡ Starting background Gemini semantic vector indexing (rate-paced under 100 chunks/min free tier so normal queries keep working)..."
         )
-        res = await asyncio.to_thread(self.store.backfill_missing_embeddings, 2000)
-        await status_msg.edit_text(
-            f"⚡ <b>Semantic Vector Indexing</b>\n"
-            f"• Status: <code>{html.escape(str(res.get('status')))}</code>\n"
-            f"• Newly vectorized chunks: <b>{res.get('updated', 0)}</b>\n"
-            f"• Remaining without vectors: <b>{res.get('remaining', 0)}</b>",
-            parse_mode=ParseMode.HTML,
-        )
+        self._backfill_running = True
+
+        async def _run_backfill() -> None:
+            total_updated = 0
+            last_edit = 0.0
+            try:
+                for _round in range(140):
+                    res = await asyncio.to_thread(
+                        self.store.backfill_missing_embeddings,
+                        40,   # 2 batches of 20 per round (~28s)
+                        20,   # safe batch size under 100/min limit
+                        14.0, # ~85 chunks/min pacing
+                    )
+                    total_updated += int(res.get("updated", 0))
+                    remaining = int(res.get("remaining", 0))
+                    status = str(res.get("status", ""))
+
+                    now = time.monotonic()
+                    if remaining == 0 or status == "complete":
+                        await status_msg.edit_text(
+                            f"✅ <b>Semantic Vector Indexing Complete!</b>\n"
+                            f"• Newly vectorized chunks: <b>{total_updated}</b>\n"
+                            f"• Remaining without vectors: <b>0</b>",
+                            parse_mode=ParseMode.HTML,
+                        )
+                        return
+
+                    if status == "quota_paused":
+                        wait_s = min(max(float(res.get("retry_after", 35.0)) + 3.0, 20.0), 68.0)
+                        if now - last_edit >= 15.0:
+                            last_edit = now
+                            try:
+                                await status_msg.edit_text(
+                                    f"⚡ <b>Semantic Vector Indexing (Running in Background)</b>\n"
+                                    f"• Vectorized so far: <b>{total_updated}</b>\n"
+                                    f"• Remaining: <b>{remaining}</b>\n"
+                                    f"• Cooling down {int(wait_s)}s for Gemini free-tier window...",
+                                    parse_mode=ParseMode.HTML,
+                                )
+                            except Exception:
+                                pass
+                        await asyncio.sleep(wait_s)
+                        self.store.embedding_client._cooldown_until = 0.0
+                        continue
+
+                    if now - last_edit >= 25.0:
+                        last_edit = now
+                        try:
+                            await status_msg.edit_text(
+                                f"⚡ <b>Semantic Vector Indexing (Running in Background)</b>\n"
+                                f"• Vectorized so far: <b>{total_updated}</b>\n"
+                                f"• Remaining: <b>{remaining}</b>\n"
+                                f"• You can continue auditing normally while this finishes.",
+                                parse_mode=ParseMode.HTML,
+                            )
+                        except Exception:
+                            pass
+                    await asyncio.sleep(14.0)
+
+                await status_msg.edit_text(
+                    f"⚡ <b>Semantic Vector Indexing Paused</b>\n"
+                    f"• Vectorized this run: <b>{total_updated}</b>\n"
+                    f"• Run <code>/backfill_vectors</code> again to finish any remaining chunks.",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception as exc:
+                self.logger.exception("Background vector backfill failed: %s", exc)
+                try:
+                    await status_msg.edit_text(f"❌ Vector indexing stopped: {html.escape(str(exc)[:200])}")
+                except Exception:
+                    pass
+            finally:
+                self._backfill_running = False
+
+        task = context.application.create_task(_run_backfill())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def _run_pdf_ingestion_job(
         self,

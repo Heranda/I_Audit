@@ -35,6 +35,8 @@ class EmbeddingClient:
         self._lock = threading.RLock()
         self._query_cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._cooldown_until: float = 0.0
+        self.last_error: str = ""
+        self.last_retry_after: float = 0.0
 
         if self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here":
             try:
@@ -60,11 +62,11 @@ class EmbeddingClient:
         with self._lock:
             self._cooldown_until = time.monotonic() + seconds
 
-    def embed_documents(self, texts: Sequence[str], batch_size: int = 64) -> list[np.ndarray] | None:
-        """Embed document chunks in large batches. Returns None cleanly on quota limit so ingestion never fails."""
+    def embed_documents(self, texts: Sequence[str], batch_size: int = 20) -> list[np.ndarray] | None:
+        """Embed document chunks in quota-safe batches. Returns None cleanly on quota limit so ingestion never fails."""
         if not self._client or not texts or self._in_cooldown():
             return None
-        return self._embed_batch(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=batch_size, max_retries=2)
+        return self._embed_batch(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=batch_size, max_retries=1)
 
     def embed_query(self, query: str) -> np.ndarray | None:
         """Embed a single search query with in-memory LRU caching & quota circuit-breaker."""
@@ -96,13 +98,16 @@ class EmbeddingClient:
         self,
         texts: Sequence[str],
         task_type: str,
-        batch_size: int = 64,
-        max_retries: int = 2,
+        batch_size: int = 20,
+        max_retries: int = 1,
     ) -> list[np.ndarray] | None:
+        import re
         from google.genai import types
 
         vectors: list[np.ndarray] = []
         total = len(texts)
+        self.last_error = ""
+        self.last_retry_after = 0.0
 
         for start in range(0, total, batch_size):
             batch = list(texts[start : start + batch_size])
@@ -125,12 +130,23 @@ class EmbeddingClient:
                         vectors.append(_l2_normalize(arr))
                     break
                 except Exception as exc:
-                    msg = str(exc).lower()
-                    is_rate_limit = "429" in msg or "quota" in msg or "rate" in msg or "resource_exhausted" in msg
-                    if is_rate_limit and attempt <= max_retries:
-                        wait_s = min(2 ** attempt, 4)
+                    msg = str(exc)
+                    msg_lower = msg.lower()
+                    is_rate_limit = (
+                        "429" in msg_lower
+                        or "quota" in msg_lower
+                        or "rate" in msg_lower
+                        or "resource_exhausted" in msg_lower
+                    )
+                    m_retry = re.search(r"retry in (\d+(?:\.\d+)?)s", msg_lower)
+                    retry_s = float(m_retry.group(1)) if m_retry else 60.0
+                    self.last_error = msg[:300]
+                    self.last_retry_after = retry_s
+
+                    if is_rate_limit and attempt <= max_retries and retry_s <= 6.0:
+                        wait_s = max(2.0, retry_s)
                         self.logger.warning(
-                            "Embedding rate limit hit (attempt %d/%d); retrying in %ds...",
+                            "Embedding rate limit hit (attempt %d/%d); retrying in %.1fs...",
                             attempt,
                             max_retries,
                             wait_s,
@@ -138,11 +154,13 @@ class EmbeddingClient:
                         time.sleep(wait_s)
                         continue
                     if is_rate_limit:
+                        cool = min(max(retry_s + 2.0, 15.0), 65.0)
                         self.logger.warning(
-                            "Gemini embedding free-tier limit reached; falling back to BM25+TF-IDF for 60s (%s)",
-                            exc,
+                            "Gemini embedding free-tier limit reached (%.0fs cooldown); falling back to BM25+TF-IDF (%s)",
+                            cool,
+                            msg[:200],
                         )
-                        self._trip_cooldown(60.0)
+                        self._trip_cooldown(cool)
                     else:
                         self.logger.error("Embedding API error (falling back to lexical retrieval): %s", exc)
                     return None

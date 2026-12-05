@@ -913,7 +913,13 @@ class KnowledgeBaseStore:
 
         return stitched[: min(top_k + 3, 14)]
 
-    def backfill_missing_embeddings(self, max_chunks: int = 2000) -> dict[str, Any]:
+    def backfill_missing_embeddings(
+        self,
+        max_chunks: int = 80,
+        batch_size: int = 20,
+        pace_seconds: float = 0.0,
+        progress_callback: Callable[[int, int, str], None] | None = None,
+    ) -> dict[str, Any]:
         """Generate semantic vectors for existing chunks that lack them without re-uploading PDFs."""
         if not self.embedding_client.is_semantic_enabled:
             return {"updated": 0, "remaining": 0, "status": "gemini_disabled"}
@@ -925,7 +931,7 @@ class KnowledgeBaseStore:
 
         target = missing[:max_chunks]
         updated = 0
-        chunk_batch = 64
+        chunk_batch = max(1, min(batch_size, 50))
 
         for start in range(0, len(target), chunk_batch):
             batch = target[start : start + chunk_batch]
@@ -940,6 +946,8 @@ class KnowledgeBaseStore:
                     "updated": updated,
                     "remaining": len(missing) - updated,
                     "status": "quota_paused",
+                    "retry_after": getattr(self.embedding_client, "last_retry_after", 30.0) or 30.0,
+                    "error": getattr(self.embedding_client, "last_error", "")[:180],
                 }
 
             if self.is_supabase:
@@ -967,6 +975,13 @@ class KnowledgeBaseStore:
                         )
                     conn.commit()
             updated += len(batch)
+            if progress_callback:
+                try:
+                    progress_callback(updated, len(missing), "indexing")
+                except Exception:
+                    pass
+            if pace_seconds > 0 and (start + chunk_batch) < len(target):
+                time.sleep(pace_seconds)
 
         if self.is_supabase:
             self._set_meta(None, "embed_model", self.embedding_client.active_model_label)
