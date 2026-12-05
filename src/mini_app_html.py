@@ -1,0 +1,1433 @@
+"""Modern Finance, Accounting & Internal Audit Mini App UI (Oxford Navy, Gold & Compliance Emerald)."""
+
+ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Bank Internal Audit — Fiduciary Studio &amp; Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --navy: #0b1f3a;
+      --navy-mid: #143258;
+      --gold: #b4832c;
+      --gold-soft: rgba(180, 131, 44, 0.14);
+      --emerald: #0f766e;
+      --emerald-bg: rgba(15, 118, 110, 0.12);
+      --amber: #b45309;
+      --amber-bg: rgba(217, 119, 6, 0.13);
+      --crimson: #991b1b;
+      --crimson-bg: rgba(185, 28, 28, 0.12);
+
+      --bg: var(--tg-theme-secondary-bg-color, #f4f6f9);
+      --card: var(--tg-theme-bg-color, #ffffff);
+      --surface: rgba(16, 42, 67, 0.045);
+      --text: var(--tg-theme-text-color, #0f172a);
+      --hint: var(--tg-theme-hint-color, #5b6b7f);
+      --border: rgba(100, 116, 139, 0.22);
+      --shadow: 0 6px 20px rgba(11, 31, 58, 0.06);
+      --sidebar-w: 248px;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      max-width: 100%;
+      overflow-x: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* App Shell with Collapsible Sidebar */
+    .app-shell {
+      display: flex;
+      min-height: 100vh;
+      width: 100%;
+      max-width: 100%;
+    }
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: linear-gradient(180deg, #09182e 0%, #102a43 100%);
+      color: #f8fafc;
+      display: flex;
+      flex-direction: column;
+      border-right: 2px solid rgba(180, 131, 44, 0.45);
+      transition: width 0.22s ease, transform 0.22s ease;
+      z-index: 40;
+    }
+    .sb-head {
+      padding: 16px 14px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sb-logo {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .sb-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #c99738, #9c6d1e);
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 16px;
+      flex-shrink: 0;
+      box-shadow: 0 3px 10px rgba(180, 131, 44, 0.35);
+    }
+    .sb-title {
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sb-sub {
+      font-size: 10.5px;
+      color: #cbd5e1;
+      opacity: 0.85;
+      white-space: nowrap;
+    }
+    .sb-collapse-btn {
+      background: rgba(255, 255, 255, 0.08);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .sb-nav {
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 1;
+    }
+    .nav-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #cbd5e1;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .nav-btn:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+    }
+    .nav-btn.active {
+      background: linear-gradient(90deg, rgba(180, 131, 44, 0.28), rgba(180, 131, 44, 0.10));
+      color: #ffffff;
+      border-color: rgba(212, 161, 62, 0.55);
+      box-shadow: inset 3px 0 0 #d4a13e;
+    }
+    .nav-ico { font-size: 16px; flex-shrink: 0; width: 22px; text-align: center; }
+    .nav-lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+    .nav-badge {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(212, 161, 62, 0.25);
+      color: #fde68a;
+    }
+    .sb-foot {
+      padding: 12px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.10);
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.45;
+    }
+    .sb-pledge {
+      background: rgba(15, 118, 110, 0.20);
+      border: 1px solid rgba(45, 212, 191, 0.30);
+      color: #ccfbf1;
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    /* Desktop collapsed icon rail */
+    body.sb-collapsed .sidebar { width: 68px; }
+    body.sb-collapsed .sb-text,
+    body.sb-collapsed .nav-lbl,
+    body.sb-collapsed .nav-badge,
+    body.sb-collapsed .sb-foot { display: none; }
+    body.sb-collapsed .sb-head { justify-content: center; flex-direction: column; gap: 8px; }
+    body.sb-collapsed .nav-btn { justify-content: center; padding: 11px 6px; }
+
+    /* Mobile drawer overlay */
+    .backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 24, 46, 0.55);
+      backdrop-filter: blur(2px);
+      z-index: 35;
+    }
+    .backdrop.open { display: block; }
+
+    @media (max-width: 767px) {
+      .sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        transform: translateX(-100%);
+        width: 262px;
+      }
+      .sidebar.mobile-open { transform: translateX(0); }
+      body.sb-collapsed .sidebar { width: 262px; }
+      body.sb-collapsed .sb-text,
+      body.sb-collapsed .nav-lbl,
+      body.sb-collapsed .nav-badge,
+      body.sb-collapsed .sb-foot { display: block; }
+      .sb-collapse-btn.desktop-only { display: none; }
+    }
+
+    /* Main Workspace */
+    .main-col {
+      flex: 1;
+      min-width: 0;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: linear-gradient(135deg, #0b1f3a 0%, #143258 100%);
+      color: #ffffff;
+      padding: 11px 14px;
+      border-bottom: 2px solid var(--gold);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .menu-toggle {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 9px;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .top-title {
+      font-weight: 800;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top-sub {
+      font-size: 11px;
+      color: #e2e8f0;
+      opacity: 0.85;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      font-weight: 700;
+      white-space: nowrap;
+      max-width: 46vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pill.ok {
+      background: rgba(15, 118, 110, 0.38);
+      border-color: rgba(94, 234, 212, 0.55);
+    }
+
+    .content {
+      width: 100%;
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 13px 12px calc(36px + env(safe-area-inset-bottom));
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      max-width: 100%;
+      overflow: hidden;
+    }
+    .card-accent {
+      border-top: 3px solid var(--gold);
+    }
+    .card-title {
+      font-weight: 800;
+      font-size: 14.5px;
+      color: var(--text);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .muted {
+      font-size: 12.5px;
+      color: var(--hint);
+      line-height: 1.48;
+      overflow-wrap: anywhere;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      max-width: 100%;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    input[type="password"], input[type="text"], textarea {
+      width: 100%;
+      max-width: 100%;
+      padding: 11px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      background: var(--surface);
+      color: var(--text);
+      outline: none;
+    }
+    input:focus, textarea:focus {
+      border-color: var(--gold);
+      box-shadow: 0 0 0 3px rgba(180, 131, 44, 0.16);
+    }
+    textarea { min-height: 104px; resize: vertical; line-height: 1.5; }
+
+    button {
+      background: var(--navy);
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      max-width: 100%;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.gold { background: linear-gradient(135deg, #b4832c, #996b1f); color: #ffffff; }
+    button.emerald { background: var(--emerald); color: #ffffff; }
+    button.ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    button.del { background: var(--crimson-bg); color: var(--crimson); border: 1px solid rgba(185, 28, 28, 0.25); padding: 6px 11px; font-size: 12px; }
+    button.sm { padding: 8px 11px; font-size: 12px; border-radius: 8px; }
+    .hidden { display: none !important; }
+
+    .badge-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 11px; }
+    .chip {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .chip.high { background: var(--crimson-bg); color: var(--crimson); }
+    .chip.medium { background: var(--amber-bg); color: var(--amber); }
+    .chip.low { background: var(--emerald-bg); color: var(--emerald); }
+    .chip.gold { background: var(--gold-soft); color: #926318; }
+    .chip.info { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+
+    .sec-block {
+      background: var(--surface);
+      border-left: 3px solid var(--navy-mid);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 9px;
+      max-width: 100%;
+    }
+    .sec-block.criteria-block { border-left-color: var(--gold); }
+    .sec-title {
+      font-weight: 800;
+      font-size: 11.5px;
+      color: var(--navy-mid);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .sec-body {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.55;
+      font-size: 13.5px;
+    }
+
+    /* Annex Schedule horizontal scroll container (never overflows phone viewport) */
+    .annex-wrap {
+      margin-top: 12px;
+      border: 1px solid rgba(180, 131, 44, 0.35);
+      border-radius: 11px;
+      padding: 11px;
+      background: var(--gold-soft);
+      max-width: 100%;
+    }
+    .table-scroll {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      margin-top: 7px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+    }
+    .annex-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      min-width: 460px;
+    }
+    .annex-tbl th {
+      background: var(--navy);
+      color: #ffffff;
+      font-weight: 700;
+      padding: 8px 9px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .annex-tbl td {
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--text);
+    }
+    .annex-tbl tr:nth-child(even) td { background: var(--surface); }
+
+    .clarify-box {
+      border: 1px solid rgba(180, 131, 44, 0.45);
+      background: var(--amber-bg);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .choice-btn {
+      display: block;
+      width: 100%;
+      text-align: left;
+      margin-top: 8px;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .drop {
+      border: 2px dashed rgba(180, 131, 44, 0.55);
+      border-radius: 12px;
+      padding: 20px 14px;
+      text-align: center;
+      background: var(--surface);
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    .drop.drag { border-color: var(--navy); background: rgba(11, 31, 58, 0.08); }
+    .bar-bg {
+      width: 100%;
+      height: 8px;
+      background: rgba(148, 163, 184, 0.25);
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 9px 0 6px;
+    }
+    .bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--navy), var(--gold), var(--emerald));
+      border-radius: 99px;
+      transition: width 0.25s ease;
+    }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      background: #09182e;
+      color: #e2e8f0;
+      padding: 10px;
+      border-radius: 9px;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .doc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--emerald);
+      border-radius: 11px;
+      padding: 11px 12px;
+      margin-top: 9px;
+      max-width: 100%;
+    }
+    .doc-title { font-weight: 800; font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
+    .doc-fn { font-size: 11.5px; color: var(--hint); margin-top: 3px; overflow-wrap: anywhere; word-break: break-word; }
+    .doc-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    details { margin-top: 10px; max-width: 100%; }
+    summary { cursor: pointer; font-weight: 700; color: var(--navy-mid); font-size: 12.5px; }
+    .cite-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 11px;
+      margin-top: 8px;
+      font-size: 12.5px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .status-toast {
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-top: 9px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--gold-soft);
+      border: 1px solid rgba(180, 131, 44, 0.30);
+      overflow-wrap: anywhere;
+    }
+    .hint-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .sample-chip {
+      font-size: 11.5px;
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+<div id="backdrop" class="backdrop"></div>
+<div class="app-shell">
+  <!-- Collapsible Navigation Sidebar -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sb-head">
+      <div class="sb-logo">
+        <div class="sb-mark">IA</div>
+        <div class="sb-text">
+          <div class="sb-title">Audit Studio</div>
+          <div class="sb-sub">Governance &amp; Assurance</div>
+        </div>
+      </div>
+      <button id="btnCollapseDesktop" class="sb-collapse-btn desktop-only" type="button" title="Collapse sidebar">◀</button>
+    </div>
+
+    <nav class="sb-nav">
+      <button class="nav-btn active" data-tab="analyzer" type="button">
+        <span class="nav-ico">🔍</span>
+        <span class="nav-lbl">Audit Analyzer</span>
+      </button>
+      <button class="nav-btn" data-tab="annex" type="button">
+        <span class="nav-ico">📑</span>
+        <span class="nav-lbl">Annex Schedules</span>
+        <span id="annexCount" class="nav-badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="batch" type="button">
+        <span class="nav-ico">📦</span>
+        <span class="nav-lbl">Batch Tracker</span>
+        <span id="batchCount" class="nav-badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="library" type="button">
+        <span class="nav-ico">📚</span>
+        <span class="nav-lbl">Upload &amp; Library</span>
+      </button>
+    </nav>
+
+    <div class="sb-foot">
+      <div class="sb-pledge">
+        ⚖️ <b>Fiduciary Standard</b><br/>
+        Book-Grounded Criteria · Zero Fabrication · Confidential OCR
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <div class="main-col">
+    <header class="topbar">
+      <div class="top-left">
+        <button id="btnMenuToggle" class="menu-toggle" type="button" aria-label="Toggle navigation">☰</button>
+        <div style="min-width:0;">
+          <div id="pageHeading" class="top-title">🔍 Audit Finding Analyzer</div>
+          <div class="top-sub">Internal Audit · Compliance · Accountability</div>
+        </div>
+      </div>
+      <span id="authBadge" class="pill">Connecting...</span>
+    </header>
+
+    <main class="content">
+      <!-- Desktop browser passcode fallback (hidden automatically inside Telegram Mini App) -->
+      <div id="passcodeCard" class="card card-accent hidden">
+        <div class="card-title">🔐 Confidential Portal Unlock</div>
+        <div class="row" style="margin-top:8px;">
+          <input id="passcode" type="password" style="flex:1;min-width:180px;" placeholder="Enter Admin Upload Passcode" autocomplete="off" />
+          <button id="btnUnlock" class="gold" type="button">Unlock</button>
+        </div>
+      </div>
+
+      <!-- PANE 1: AUDIT ANALYZER -->
+      <section id="pane-analyzer">
+        <div class="card card-accent">
+          <div class="card-title">Submit Audit Observation / Exception</div>
+          <div class="muted" style="margin-bottom:8px;">
+            Include Dr/Cr accounts, suspense serial numbers, branches, GL types, amounts, dates, aging, or approved cash limits to auto-extract an <b>Annex Schedule</b> alongside the 9-section report.
+          </div>
+          <textarea id="findingInput" placeholder="Example: Suspense GL 1045201 at Piassa Branch, Serial #8841, Dr ETB 125,000 dated 2026-10-20 aged 45 days (Open); Bole Branch #8890 Cr ETB 42,000 aged 18 days (Open)..."></textarea>
+          <div class="hint-chips">
+            <button type="button" class="sample-chip" data-sample="suspense">Preset: Suspense Aging</button>
+            <button type="button" class="sample-chip" data-sample="cash">Preset: Excess Cash Annex</button>
+            <button type="button" class="sample-chip" data-sample="drcr">Preset: Dr/Cr Exception</button>
+          </div>
+          <div class="row" style="margin-top:11px;justify-content:space-between;">
+            <label style="font-size:12.5px;color:var(--hint);display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="chkDeepDive" type="checkbox" /> 🔎 Deep-Dive All Books
+            </label>
+            <button id="btnAnalyze" class="gold" type="button">Analyze &amp; Extract Annex</button>
+          </div>
+          <div id="analyzeStatus" class="status-toast hidden"></div>
+        </div>
+
+        <div id="clarifyBox" class="clarify-box hidden">
+          <div class="card-title">🤔 Quick Clarification Needed</div>
+          <div id="clarifyQuestion" class="muted" style="color:var(--text);margin-bottom:6px;"></div>
+          <div id="clarifyChoices"></div>
+        </div>
+
+        <div id="reportCard" class="card hidden">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">📋 Grounded Audit Assessment</div>
+            <div class="row">
+              <button id="btnSaveBatch" class="sm emerald" type="button">➕ Save Batch</button>
+              <button id="btnDraftMemo" class="sm ghost" type="button">✉️ Memo</button>
+            </div>
+          </div>
+          <div id="reportBadges" class="badge-row"></div>
+          <div id="reportSections"></div>
+          <div id="inlineAnnexContainer" class="hidden"></div>
+          <div class="grid-2">
+            <button id="btnSingleDocx" class="sm" type="button">📄 Working Paper (.docx)</button>
+            <button id="btnSingleXlsx" class="sm gold" type="button">📊 Issue &amp; Annex (.xlsx)</button>
+            <button id="btnSendSingleDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
+            <button id="btnSendSingleXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
+          </div>
+          <details id="sourcesDetails" class="hidden">
+            <summary>📚 Verified Book Citations (<span id="sourcesCount">0</span>)</summary>
+            <div id="sourcesList"></div>
+          </details>
+        </div>
+
+        <div id="memoCard" class="card hidden">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">✉️ Management Audit Observation Memo</div>
+            <button id="btnCopyMemo" class="sm ghost" type="button">Copy</button>
+          </div>
+          <div id="memoBody" class="sec-body"></div>
+        </div>
+      </section>
+
+      <!-- PANE 2: ANNEX SCHEDULES -->
+      <section id="pane-annex" class="hidden">
+        <div class="card card-accent">
+          <div class="card-title">📑 Extracted Audit Annex Schedules</div>
+          <div class="muted">
+            Automatically extracted schedules (Dr/Cr accounts, Suspense GL aging, Cash Management excess limits, Follow-up status). Save findings to your Batch to export all schedules together in the <b>Annex Schedules</b> Excel tab &amp; Word Working Paper.
+          </div>
+          <div id="annexEmpty" class="muted" style="margin-top:12px;">No annex schedules extracted yet. Submit a finding with Dr/Cr, Suspense, or Cash Limit details in the Analyzer.</div>
+          <div id="annexSchedulesList"></div>
+        </div>
+      </section>
+
+      <!-- PANE 3: BATCH TRACKER -->
+      <section id="pane-batch" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">📦 Multi-Finding Audit Batch</div>
+            <button id="btnClearBatch" class="del" type="button">Clear All</button>
+          </div>
+          <div class="muted">Combine findings &amp; annex schedules into one Working Paper (.docx) or multi-tab Issue Tracker (.xlsx).</div>
+          <div class="grid-2">
+            <button id="btnBatchDocx" class="sm" type="button">📦 Batch Working Paper</button>
+            <button id="btnBatchXlsx" class="sm gold" type="button">📊 Batch Tracker + Annex</button>
+            <button id="btnSendBatchDocx" class="sm ghost tg-only hidden" type="button">📲 Send .docx to Chat</button>
+            <button id="btnSendBatchXlsx" class="sm ghost tg-only hidden" type="button">📲 Send .xlsx to Chat</button>
+          </div>
+          <div id="batchList" class="muted" style="margin-top:12px;">No findings saved yet. Analyze a finding and tap "➕ Save Batch".</div>
+        </div>
+      </section>
+
+      <!-- PANE 4: UPLOAD & LIBRARY -->
+      <section id="pane-library" class="hidden">
+        <div id="uploaderCard" class="card card-accent">
+          <div class="card-title">🔒 Confidential Browser-Side OCR PDF Uploader</div>
+          <div class="muted" style="margin-bottom:10px;">
+            PDFs are scanned &amp; OCR'd directly on your device. Raw PDF files never leave your browser—only encrypted text &amp; page citations are stored.
+          </div>
+          <input id="customTitle" type="text" placeholder="Official Procedure / NBE Directive Name (optional)" />
+          <div id="dropZone" class="drop">
+            <div style="font-weight:700;">📄 Tap or drag PDF files here</div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;">For large 150+ page scanned manuals, Telegram Desktop or a PC browser is fastest.</div>
+            <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple style="display:none" />
+          </div>
+          <div class="bar-bg"><div id="progBar" class="bar"></div></div>
+          <div id="progText" class="muted">Ready to upload.</div>
+          <details>
+            <summary>Activity Log</summary>
+            <div id="logBox" class="log" style="margin-top:7px;">Ready.</div>
+          </details>
+        </div>
+
+        <div id="vectorCard" class="card admin-only hidden">
+          <div class="card-title">⚡ AI Semantic Search Readiness</div>
+          <div id="vectorText" class="muted">Checking...</div>
+          <div class="muted" style="font-size:11.5px;margin-top:3px;">
+            Manuals are split into searchable passages ("chunks"). Semantic vectors match audit meaning; keyword search stays active for remaining chunks.
+          </div>
+          <div class="bar-bg"><div id="vecBar" class="bar"></div></div>
+          <div class="grid-2">
+            <button id="btnBackfillStep" class="sm ghost" type="button">Index 80 Chunks</button>
+            <button id="btnBackfillAuto" class="sm emerald" type="button">▶ Auto-Index All</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:4px;">
+            <div class="card-title" style="margin:0;">📚 Indexed Confidential Library</div>
+            <button id="btnRefreshDocs" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div id="docsArea" class="muted">Loading documents...</div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script type="module">
+  import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs";
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
+
+  const tg = window.Telegram?.WebApp || null;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+  }
+  const tgInitData = tg?.initData || "";
+
+  let session = { authenticated: false, mode: "", user_id: 0, username: "", is_admin: false, can_upload: false };
+  let currentReport = null;
+  let currentSources = [];
+  let ocrWorker = null;
+  let autoBackfillStop = false;
+
+  const $ = id => document.getElementById(id);
+  const authBadge = $("authBadge");
+  const passcodeCard = $("passcodeCard");
+  const passEl = $("passcode");
+  const sidebar = $("sidebar");
+  const backdrop = $("backdrop");
+
+  const TAB_TITLES = {
+    analyzer: "🔍 Audit Finding Analyzer",
+    annex: "📑 Extracted Annex Schedules",
+    batch: "📦 Multi-Finding Batch Tracker",
+    library: "📚 Confidential Policy Library",
+  };
+
+  function closeMobileDrawer() {
+    sidebar.classList.remove("mobile-open");
+    backdrop.classList.remove("open");
+  }
+
+  $("btnMenuToggle").addEventListener("click", () => {
+    if (window.innerWidth < 768) {
+      sidebar.classList.toggle("mobile-open");
+      backdrop.classList.toggle("open");
+    } else {
+      document.body.classList.toggle("sb-collapsed");
+      $("btnCollapseDesktop").textContent = document.body.classList.contains("sb-collapsed") ? "▶" : "◀";
+    }
+  });
+  $("btnCollapseDesktop").addEventListener("click", () => {
+    document.body.classList.toggle("sb-collapsed");
+    $("btnCollapseDesktop").textContent = document.body.classList.contains("sb-collapsed") ? "▶" : "◀";
+  });
+  backdrop.addEventListener("click", closeMobileDrawer);
+
+  function switchTab(name) {
+    document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+    ["analyzer", "annex", "batch", "library"].forEach(p => {
+      $(`pane-${p}`).classList.toggle("hidden", p !== name);
+    });
+    $("pageHeading").textContent = TAB_TITLES[name] || "Audit Studio";
+    closeMobileDrawer();
+    if (name === "library" && session.authenticated) loadDocs();
+    if (name === "batch") renderBatch();
+    if (name === "annex") renderAnnexTab();
+  }
+  document.querySelectorAll(".nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  // Preset sample triggers for Annex testing
+  const PRESETS = {
+    suspense: "Suspense Account Review: GL Type System Suspense 1045201, Serial #8841 at Piassa Branch has Dr ETB 125,000 dated 2026-10-20 aged 45 days (Open); Serial #8890 at Bole Branch has Cr ETB 42,000 dated 2026-11-16 aged 18 days (Open).",
+    cash: "Branch Cash Management Audit: Bole Branch held actual cash ETB 850,000 against approved limit ETB 500,000 on 2026-11-20 (Open); Merkato Branch held ETB 620,000 against approved limit ETB 400,000 on 2026-11-22 (Closed).",
+    drcr: "Unauthorized Fund Transfer: Ref #TRF-902 at Head Office Branch debited Customer A/C 10023456 (Dr) and credited Suspense GL 200100 (Cr) for ETB 75,000 on 2026-11-10 without customer signature verification (Follow-up: Open).",
+  };
+  document.querySelectorAll(".sample-chip").forEach(ch => {
+    ch.addEventListener("click", () => {
+      $("findingInput").value = PRESETS[ch.dataset.sample] || "";
+    });
+  });
+
+  function authHeaders(extra = {}) {
+    const h = { ...extra };
+    if (tgInitData) h["X-Telegram-Init-Data"] = tgInitData;
+    else if (passEl.value.trim()) h["X-Admin-Passcode"] = passEl.value.trim();
+    return h;
+  }
+
+  function batchKey() {
+    return `bank_audit_batch_v1_${session.user_id || "desktop"}`;
+  }
+  function loadBatch() {
+    try { return JSON.parse(localStorage.getItem(batchKey()) || "[]"); } catch { return []; }
+  }
+  function saveBatch(arr) {
+    localStorage.setItem(batchKey(), JSON.stringify(arr));
+    updateCounts();
+    renderBatch();
+    renderAnnexTab();
+  }
+  function updateCounts() {
+    const arr = loadBatch();
+    $("batchCount").textContent = String(arr.length);
+    const allWithAnnex = getAllAnnexReports();
+    $("annexCount").textContent = String(allWithAnnex.length);
+  }
+  function getAllAnnexReports() {
+    const arr = loadBatch();
+    const list = [...arr];
+    if (currentReport && currentReport.annex_columns?.length && currentReport.annex_rows?.length) {
+      if (!list.some(r => r.condition === currentReport.condition && r.annex_title === currentReport.annex_title)) {
+        list.unshift(currentReport);
+      }
+    }
+    return list.filter(r => r.annex_columns?.length && r.annex_rows?.length);
+  }
+
+  function applySessionUI(data) {
+    session = { ...data, authenticated: true };
+    const role = data.is_admin ? "Admin" : (data.can_upload ? "Uploader" : "Auditor");
+    authBadge.textContent = data.mode === "telegram" ? `@${data.username} · ${role}` : `Desktop · ${role}`;
+    authBadge.classList.add("ok");
+    passcodeCard.classList.add("hidden");
+
+    document.querySelectorAll(".admin-only").forEach(el => el.classList.toggle("hidden", !data.is_admin));
+    document.querySelectorAll(".tg-only").forEach(el => el.classList.toggle("hidden", data.mode !== "telegram"));
+    $("uploaderCard").classList.toggle("hidden", !data.can_upload);
+    updateVectorStats(data.vector_stats);
+    updateCounts();
+  }
+
+  function updateVectorStats(vs) {
+    if (!vs) return;
+    const total = vs.total_chunks || 0;
+    const vec = vs.vectorized_chunks || 0;
+    const pct = total ? Math.round((vec / total) * 100) : 0;
+    const rem = Math.max(0, total - vec);
+    $("vectorText").textContent = rem === 0 && total > 0
+      ? `All ${total} passages indexed (100% AI Semantic Search ready)`
+      : `${vec} / ${total} passages indexed (${pct}%) · ${rem} remaining`;
+    $("vecBar").style.width = `${pct}%`;
+  }
+
+  async function initAuth() {
+    if (!tgInitData) {
+      authBadge.textContent = "Locked";
+      passcodeCard.classList.remove("hidden");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/me", { headers: authHeaders() });
+      const data = await resp.json();
+      if (!resp.ok) {
+        authBadge.textContent = data.error || "Access Denied";
+        return;
+      }
+      applySessionUI(data);
+      loadDocs();
+    } catch (e) {
+      authBadge.textContent = "Connection Error";
+    }
+  }
+
+  $("btnUnlock").addEventListener("click", async () => {
+    if (!passEl.value.trim()) return;
+    const resp = await fetch("/api/me", { headers: authHeaders() });
+    const data = await resp.json();
+    if (!resp.ok) { alert(data.error || "Invalid Passcode"); return; }
+    applySessionUI(data);
+    loadDocs();
+  });
+
+  // -------- TAB 1: ANALYZER --------
+  const SECTION_LABELS = [
+    ["condition", "1. Condition"],
+    ["criteria", "2. Criteria (Strictly Grounded)"],
+    ["root_cause", "3. Root Cause"],
+    ["risk_type", "4. Risk Type"],
+    ["risk_severity", "5. Risk / Severity Level"],
+    ["control_gap", "6. Control Gap Classification"],
+    ["potential_impact", "7. Potential Impact / Exposure"],
+    ["recommendation", "8. Recommendation & Action Plan"],
+    ["verification_evidence", "9. Verification Evidence for Closure"],
+  ];
+
+  function buildAnnexTableHtml(rep) {
+    if (!rep?.annex_columns?.length || !rep?.annex_rows?.length) return "";
+    let h = `<div class="annex-wrap"><div class="row" style="justify-content:space-between;"><b style="color:var(--navy);">📑 ${escapeHtml(rep.annex_title || "Annex Schedule")}</b><span class="chip gold">${rep.annex_rows.length} row(s)</span></div>`;
+    h += `<div class="table-scroll"><table class="annex-tbl"><thead><tr>`;
+    rep.annex_columns.forEach(c => { h += `<th>${escapeHtml(c)}</th>`; });
+    h += `</tr></thead><tbody>`;
+    rep.annex_rows.forEach(row => {
+      h += `<tr>`;
+      rep.annex_columns.forEach((_, idx) => { h += `<td>${escapeHtml(row[idx] ?? "")}</td>`; });
+      h += `</tr>`;
+    });
+    h += `</tbody></table></div></div>`;
+    return h;
+  }
+
+  async function runAnalysis(findingText, allowClarification = true) {
+    const txt = (findingText || "").trim();
+    if (!txt) return;
+    if (!session.authenticated) { alert("Unlock the portal first."); return; }
+
+    const status = $("analyzeStatus");
+    status.textContent = "🔎 Searching bank manuals & generating grounded analysis...";
+    status.classList.remove("hidden");
+    $("btnAnalyze").disabled = true;
+    $("clarifyBox").classList.add("hidden");
+    $("memoCard").classList.add("hidden");
+
+    try {
+      const resp = await fetch("/api/analyze", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          finding: txt,
+          allow_clarification: allowClarification,
+          deep_dive: $("chkDeepDive").checked,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        status.textContent = "❌ " + (data.error || resp.status);
+        return;
+      }
+      status.classList.add("hidden");
+
+      if (data.type === "clarification") {
+        $("clarifyQuestion").textContent = data.question;
+        const box = $("clarifyChoices");
+        box.innerHTML = "";
+        data.choices.forEach(c => {
+          const b = document.createElement("button");
+          b.className = "choice-btn";
+          b.textContent = `▸ ${c}`;
+          b.addEventListener("click", () => runAnalysis(`${data.original_finding} (Context: ${c})`, false));
+          box.appendChild(b);
+        });
+        const allBtn = document.createElement("button");
+        allBtn.className = "choice-btn";
+        allBtn.textContent = "🔍 Analyze All / General";
+        allBtn.addEventListener("click", () => runAnalysis(data.original_finding, false));
+        box.appendChild(allBtn);
+        $("clarifyBox").classList.remove("hidden");
+        return;
+      }
+
+      currentReport = data.report;
+      currentSources = data.sources || [];
+      renderReport(currentReport, currentSources);
+      updateCounts();
+    } catch (e) {
+      status.textContent = "❌ Error: " + e.message;
+    } finally {
+      $("btnAnalyze").disabled = false;
+    }
+  }
+
+  function renderReport(rep, sources) {
+    const sevRaw = (rep.risk_severity || "").split("—")[0].trim();
+    const sevLow = sevRaw.toLowerCase();
+    const sevClass = sevLow.includes("high") ? "high" : (sevLow.includes("low") ? "low" : "medium");
+    const badges = $("reportBadges");
+    badges.innerHTML = "";
+    const addChip = (txt, cls) => {
+      if (!txt) return;
+      const sp = document.createElement("span");
+      sp.className = `chip ${cls}`;
+      sp.textContent = txt;
+      badges.appendChild(sp);
+    };
+    addChip(`Risk: ${sevRaw || "Medium"}`, sevClass);
+    addChip((rep.risk_type || "").split("\n")[0].slice(0, 48), "gold");
+    if (rep.annex_rows?.length) addChip(`📑 Annex: ${rep.annex_rows.length} row(s)`, "info");
+
+    const container = $("reportSections");
+    container.innerHTML = "";
+    SECTION_LABELS.forEach(([key, label]) => {
+      const blk = document.createElement("div");
+      blk.className = "sec-block" + (key === "criteria" ? " criteria-block" : "");
+      const t = document.createElement("div");
+      t.className = "sec-title";
+      t.textContent = label;
+      const b = document.createElement("div");
+      b.className = "sec-body";
+      b.textContent = rep[key] || "";
+      blk.appendChild(t);
+      blk.appendChild(b);
+      container.appendChild(blk);
+    });
+
+    const annexHtml = buildAnnexTableHtml(rep);
+    $("inlineAnnexContainer").innerHTML = annexHtml;
+    $("inlineAnnexContainer").classList.toggle("hidden", !annexHtml);
+
+    $("sourcesCount").textContent = String(sources.length);
+    const sList = $("sourcesList");
+    sList.innerHTML = "";
+    sources.forEach(s => {
+      const d = document.createElement("div");
+      d.className = "cite-card";
+      d.innerHTML = `<b>${escapeHtml(s.doc_title)}</b> · p.${s.page_number}<div class="muted" style="font-size:11.5px;margin-top:2px;">${escapeHtml(s.section_heading)} (score ${s.score})</div><div style="margin-top:5px;white-space:pre-wrap;">${escapeHtml(s.excerpt)}</div>`;
+      sList.appendChild(d);
+    });
+    $("sourcesDetails").classList.toggle("hidden", sources.length === 0);
+    $("reportCard").classList.remove("hidden");
+  }
+
+  function renderAnnexTab() {
+    const list = getAllAnnexReports();
+    $("annexEmpty").classList.toggle("hidden", list.length > 0);
+    const box = $("annexSchedulesList");
+    box.innerHTML = "";
+    list.forEach((rep, idx) => {
+      const wrap = document.createElement("div");
+      wrap.style.marginTop = "12px";
+      wrap.innerHTML = buildAnnexTableHtml(rep) + `<div class="grid-2" style="margin-top:7px;"><button class="sm gold ax-xlsx" data-i="${idx}">📊 Export Annex (.xlsx)</button><button class="sm ax-docx" data-i="${idx}">📄 Working Paper (.docx)</button></div>`;
+      wrap.querySelector(".ax-xlsx").addEventListener("click", () => doExport([rep], "xlsx", false));
+      wrap.querySelector(".ax-docx").addEventListener("click", () => doExport([rep], "docx", false));
+      box.appendChild(wrap);
+    });
+  }
+
+  $("btnAnalyze").addEventListener("click", () => runAnalysis($("findingInput").value, true));
+
+  $("btnSaveBatch").addEventListener("click", () => {
+    if (!currentReport) return;
+    const arr = loadBatch();
+    if (!arr.some(r => r.condition === currentReport.condition && r.criteria === currentReport.criteria)) {
+      arr.push(currentReport);
+      saveBatch(arr);
+      $("btnSaveBatch").textContent = `✅ Saved (${arr.length})`;
+      setTimeout(() => { $("btnSaveBatch").textContent = "➕ Save Batch"; }, 1400);
+    }
+  });
+
+  $("btnDraftMemo").addEventListener("click", async () => {
+    if (!currentReport) return;
+    $("btnDraftMemo").disabled = true;
+    try {
+      const resp = await fetch("/api/memo", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ report: currentReport }),
+      });
+      const data = await resp.json();
+      if (resp.ok) {
+        $("memoBody").textContent = data.memo;
+        $("memoCard").classList.remove("hidden");
+      } else {
+        alert(data.error || "Memo failed");
+      }
+    } finally {
+      $("btnDraftMemo").disabled = false;
+    }
+  });
+
+  $("btnCopyMemo").addEventListener("click", () => {
+    navigator.clipboard?.writeText($("memoBody").textContent);
+    $("btnCopyMemo").textContent = "Copied!";
+    setTimeout(() => { $("btnCopyMemo").textContent = "Copy"; }, 1200);
+  });
+
+  async function doExport(reports, format, sendToChat) {
+    if (!reports.length) { alert("No findings to export."); return; }
+    const resp = await fetch("/api/export", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ format, reports, send_to_chat: sendToChat }),
+    });
+    if (sendToChat) {
+      const data = await resp.json();
+      if (!resp.ok) alert(data.error || "Failed to send to chat");
+      else if (tg?.showAlert) tg.showAlert(`Sent ${data.filename} to your Telegram chat!`);
+      else alert(`Sent ${data.filename} to your Telegram chat!`);
+      return;
+    }
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      alert(data.error || "Export failed");
+      return;
+    }
+    const blob = await resp.blob();
+    const disp = resp.headers.get("Content-Disposition") || "";
+    const m = disp.match(/filename="([^"]+)"/);
+    const fname = m ? m[1] : `Audit_Export.${format}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  $("btnSingleDocx").addEventListener("click", () => currentReport && doExport([currentReport], "docx", false));
+  $("btnSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "xlsx", false));
+  $("btnSendSingleDocx").addEventListener("click", () => currentReport && doExport([currentReport], "docx", true));
+  $("btnSendSingleXlsx").addEventListener("click", () => currentReport && doExport([currentReport], "xlsx", true));
+
+  // -------- TAB 3: BATCH TRACKER --------
+  function renderBatch() {
+    const arr = loadBatch();
+    const box = $("batchList");
+    if (!arr.length) {
+      box.innerHTML = 'No findings saved yet. Analyze a finding and tap "➕ Save Batch".';
+      return;
+    }
+    box.innerHTML = "";
+    arr.forEach((r, idx) => {
+      const sev = (r.risk_severity || "").split("—")[0].trim() || "Medium";
+      const sevCls = sev.toLowerCase().includes("high") ? "high" : (sev.toLowerCase().includes("low") ? "low" : "medium");
+      const axBadge = r.annex_rows?.length ? `<span class="chip gold">📑 ${r.annex_rows.length} annex row(s)</span>` : "";
+      const item = document.createElement("div");
+      item.className = "cite-card";
+      item.innerHTML = `
+        <div class="row" style="justify-content:space-between;">
+          <div class="row"><span class="chip ${sevCls}">#${idx + 1} · ${escapeHtml(sev)}</span>${axBadge}</div>
+          <button class="del" data-idx="${idx}">Remove</button>
+        </div>
+        <div style="margin-top:6px;"><b>Condition:</b> ${escapeHtml((r.condition || "").slice(0, 220))}</div>
+        <div class="muted" style="margin-top:4px;"><b>Criteria:</b> ${escapeHtml((r.criteria || "").slice(0, 180))}</div>
+      `;
+      item.querySelector("button.del").addEventListener("click", () => {
+        const next = loadBatch();
+        next.splice(idx, 1);
+        saveBatch(next);
+      });
+      box.appendChild(item);
+    });
+  }
+
+  $("btnClearBatch").addEventListener("click", () => saveBatch([]));
+  $("btnBatchDocx").addEventListener("click", () => doExport(loadBatch(), "docx", false));
+  $("btnBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "xlsx", false));
+  $("btnSendBatchDocx").addEventListener("click", () => doExport(loadBatch(), "docx", true));
+  $("btnSendBatchXlsx").addEventListener("click", () => doExport(loadBatch(), "xlsx", true));
+
+  // -------- TAB 4: BROWSER OCR UPLOADER & LIBRARY --------
+  function log(msg) {
+    const box = $("logBox");
+    box.textContent += `\n${msg}`;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  async function ensureOcrWorker() {
+    if (!ocrWorker) {
+      log("Loading English OCR engine (one-time ~10 MB)...");
+      ocrWorker = await Tesseract.createWorker("eng");
+    }
+    return ocrWorker;
+  }
+
+  async function sha256Hex(buf) {
+    const hashBuf = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function extractLinesFromTextContent(content) {
+    const lines = [];
+    let current = "";
+    let lastY = null;
+    for (const item of content.items) {
+      const str = item.str || "";
+      const y = item.transform ? item.transform[5] : null;
+      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+        if (current.trim()) lines.push(current.trim());
+        current = str;
+      } else {
+        current += (current && str && !current.endsWith(" ") ? " " : "") + str;
+      }
+      if (item.hasEOL) {
+        if (current.trim()) lines.push(current.trim());
+        current = "";
+        lastY = null;
+      } else {
+        lastY = y;
+      }
+    }
+    if (current.trim()) lines.push(current.trim());
+    return lines.join("\n");
+  }
+
+  async function processSinglePdf(file) {
+    if (!session.authenticated || !session.can_upload) {
+      alert("Upload permission required.");
+      return;
+    }
+    if (tg?.enableClosingConfirmation) tg.enableClosingConfirmation();
+    try {
+      const buf = await file.arrayBuffer();
+      const fileHash = await sha256Hex(buf);
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+      const meta = await pdf.getMetadata().catch(() => ({}));
+      const metaTitle = (meta?.info?.Title || "").trim();
+      const total = pdf.numPages;
+      if (total > 50 && window.innerWidth < 650) {
+        log(`⚠️ Large PDF (${total}p) on mobile: keep screen awake until done.`);
+      }
+      const pages = [];
+      let ocrUsedCount = 0;
+      log(`Opened ${file.name} (${total} pages)`);
+
+      for (let i = 1; i <= total; i++) {
+        $("progBar").style.width = `${Math.round((i / total) * 100)}%`;
+        $("progText").textContent = `${file.name}: Page ${i} / ${total}...`;
+        const page = await pdf.getPage(i);
+        const textContent = await page.getTextContent();
+        let text = extractLinesFromTextContent(textContent);
+
+        if (text.replace(/\s+/g, "").length < 40) {
+          const viewport = page.getViewport({ scale: 1.8 });
+          const canvas = document.createElement("canvas");
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext("2d");
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const worker = await ensureOcrWorker();
+          const res = await worker.recognize(canvas);
+          text = (res.data?.text || "").trim();
+          ocrUsedCount++;
+          canvas.width = 0; canvas.height = 0;
+        }
+        pages.push(text);
+      }
+
+      $("progText").textContent = `${file.name}: Uploading encrypted text chunks...`;
+      const resp = await fetch("/api/ingest-pages", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          filename: file.name,
+          custom_title: $("customTitle").value.trim(),
+          meta_title: metaTitle,
+          file_hash: fileHash,
+          pages,
+          ocr_pages: ocrUsedCount > 0 ? Array.from({ length: total }, (_, idx) => idx + 1) : [],
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      log(`✅ Indexed ${data.doc_title} (${data.total_pages}p, ${data.chunk_count} chunks)`);
+      $("progText").textContent = `Done: ${data.filename}`;
+      await loadDocs();
+    } finally {
+      if (tg?.disableClosingConfirmation) tg.disableClosingConfirmation();
+    }
+  }
+
+  async function handleFiles(fileList) {
+    const files = Array.from(fileList || []).filter(f => f.name.toLowerCase().endsWith(".pdf"));
+    if (!files.length) return;
+    for (const file of files) {
+      try { await processSinglePdf(file); }
+      catch (err) { log(`❌ Error on ${file.name}: ${err.message}`); }
+    }
+  }
+
+  async function loadDocs() {
+    const resp = await fetch("/api/docs", { headers: authHeaders() });
+    const data = await resp.json();
+    if (!resp.ok) { $("docsArea").textContent = data.error || "Failed to load docs."; return; }
+    updateVectorStats(data.vector_stats);
+    const docs = data.documents || [];
+    if (!docs.length) { $("docsArea").textContent = "No documents indexed yet."; return; }
+
+    let html = "";
+    for (const d of docs) {
+      html += `<div class="doc-card">
+        <div class="doc-title">${escapeHtml(d.doc_title)}</div>
+        <div class="doc-fn">${escapeHtml(d.filename)}</div>
+        <div class="doc-meta">
+          <span class="chip info">${d.total_pages} pages · ${d.chunk_count} chunks</span>
+          ${session.is_admin ? `<div class="row">
+            <button class="sm ghost ren" data-fn="${encodeURIComponent(d.filename)}" data-title="${encodeURIComponent(d.doc_title)}">Rename</button>
+            <button class="del" data-fn="${encodeURIComponent(d.filename)}">Delete</button>
+          </div>` : ""}
+        </div>
+      </div>`;
+    }
+    $("docsArea").innerHTML = html;
+
+    if (session.is_admin) {
+      $("docsArea").querySelectorAll("button.ren").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const fn = decodeURIComponent(btn.dataset.fn);
+          const cur = decodeURIComponent(btn.dataset.title);
+          const next = prompt(`Official Procedure / Directive Name for ${fn}:`, cur);
+          if (!next || !next.trim()) return;
+          await fetch("/api/docs", {
+            method: "PATCH",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ filename: fn, doc_title: next.trim() }),
+          });
+          await loadDocs();
+        });
+      });
+      $("docsArea").querySelectorAll("button.del").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const fn = decodeURIComponent(btn.dataset.fn);
+          if (!confirm(`Delete ${fn}?`)) return;
+          await fetch(`/api/docs?filename=${encodeURIComponent(fn)}`, { method: "DELETE", headers: authHeaders() });
+          await loadDocs();
+        });
+      });
+    }
+  }
+
+  async function runBackfillStep() {
+    const resp = await fetch("/api/backfill-vectors", { method: "POST", headers: authHeaders() });
+    const data = await resp.json();
+    if (data.vector_stats) updateVectorStats(data.vector_stats);
+    log(`⚡ Vector index: updated=${data.updated || 0}, remaining=${data.remaining ?? "?"}, status=${data.status}${data.error ? " | " + data.error : ""}`);
+    return data;
+  }
+
+  $("btnBackfillStep").addEventListener("click", async () => {
+    $("btnBackfillStep").disabled = true;
+    try { await runBackfillStep(); } finally { $("btnBackfillStep").disabled = false; }
+  });
+
+  $("btnBackfillAuto").addEventListener("click", async () => {
+    if ($("btnBackfillAuto").dataset.running === "1") {
+      autoBackfillStop = true;
+      return;
+    }
+    autoBackfillStop = false;
+    $("btnBackfillAuto").dataset.running = "1";
+    $("btnBackfillAuto").textContent = "⏹ Stop Indexing";
+    try {
+      while (!autoBackfillStop) {
+        const res = await runBackfillStep();
+        if (!res.remaining || res.status === "complete" || res.status === "error") break;
+        const waitMs = res.status === "quota_paused" ? 63000 : 52000;
+        log(`Waiting ${Math.round(waitMs / 1000)}s for Gemini free-tier window...`);
+        await new Promise(r => setTimeout(r, waitMs));
+      }
+    } finally {
+      $("btnBackfillAuto").dataset.running = "0";
+      $("btnBackfillAuto").textContent = "▶ Auto-Index All";
+    }
+  });
+
+  $("btnRefreshDocs").addEventListener("click", loadDocs);
+  $("dropZone").addEventListener("click", () => $("fileInput").click());
+  $("fileInput").addEventListener("change", () => handleFiles($("fileInput").files));
+  $("dropZone").addEventListener("dragover", e => { e.preventDefault(); $("dropZone").classList.add("drag"); });
+  $("dropZone").addEventListener("dragleave", () => $("dropZone").classList.remove("drag"));
+  $("dropZone").addEventListener("drop", e => {
+    e.preventDefault();
+    $("dropZone").classList.remove("drag");
+    handleFiles(e.dataTransfer.files);
+  });
+
+  initAuth();
+</script>
+</body>
+</html>
+"""

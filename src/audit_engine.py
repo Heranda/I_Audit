@@ -12,7 +12,7 @@ import html
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .llm_client import LLMProvider
 from .vector_store import KnowledgeBaseStore, RetrievedChunk
@@ -87,6 +87,18 @@ CRITICAL GROUNDING, CAUSAL LOGIC & ACCURACY RULES:
    "Policy reference not found in uploaded documents."
 8. Do NOT include customer PII or fabricate numbers/dates not present in the auditor's input or <retrieved_sources>.
 9. Be concise, objective, factual, and audit-grade.
+10. STRUCTURED ANNEX SCHEDULE EXTRACTION ("annex"):
+   - Whenever the auditor's input contains structured transaction/exception details (such as Dr/Cr accounts, amounts, dates, follow-up status Open/Closed, suspense account serial numbers, branch names, GL types, aging days, approved cash limits, excess cash amounts, loan/account refs, etc.), ALSO extract a clean "annex" object in the JSON:
+     "annex": {
+       "title": "Descriptive Annex Title (e.g. Annex A — Suspense Account Aging Schedule / Annex A — Excess Cash Holding Schedule / Annex A — Dr/Cr Exception Schedule)",
+       "columns": ["Column 1", "Column 2", ...],
+       "rows": [["val1", "val2", ...], ...]
+     }
+   - Tailor the columns specifically to the finding type:
+     • Suspense / GL Aging: ["Serial No.", "Branch", "GL Type / Account", "Dr / Cr", "Amount", "Date", "Aging", "Follow-Up Status"]
+     • Cash Management Excess: ["Branch", "Approved Limit", "Actual Cash", "Excess Cash Amount", "Date", "Follow-Up Status"] (you may compute Excess Cash = Actual - Approved Limit ONLY when both figures are explicitly given)
+     • Dr/Cr / Transfer / Account Exception: ["Ref / Serial", "Branch", "Dr Account", "Cr Account", "Amount", "Date", "Follow-Up Status", "Remarks"]
+   - STRICT ZERO-FABRICATION RULE FOR ANNEX: Only populate values explicitly stated in the auditor's input (or exact arithmetic difference between given Actual & Limit). Use "Not specified" for any column value omitted by the auditor. If the finding has no tabular/transaction schedule data at all, set "annex": null.
 
 FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
 - Use numbered lists (1., 2., 3.) and distinct sub-bullets (• and ◦) inside multi-point sections so the report is crisp and executive-ready:
@@ -97,7 +109,7 @@ FORMATTING RULES (USE CLEAN NUMBERS & DISTINCT BULLETS):
   • In "verification_evidence": Use "☐" checklist bullets for each specific document, register, or system report to inspect.
 
 OUTPUT FORMAT RULES:
-Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing strictly these 9 string keys:
+Respond with ONLY a single valid JSON object (no markdown fences, no commentary outside JSON) containing these 9 string keys plus optional "annex":
 {
   "condition": "Clear, factual summary of ONLY the issue observed based solely on the auditor's input.",
   "criteria": "Numbered/bulleted exact citations with FULL Procedure / Policy / NBE Directive Name (and Edition/Number), Section/Article, Page Number, and exact limits/rules from relevant <retrieved_sources>, OR exactly 'Policy reference not found in uploaded documents.' if not covered.",
@@ -107,7 +119,8 @@ Respond with ONLY a single valid JSON object (no markdown fences, no commentary 
   "control_gap": "Classify strictly as one of: Design Gap (missing/inadequate policy or control) | Operating Effectiveness Failure (control exists but was bypassed or not executed) | Management Override — plus 1 short explanatory sentence.",
   "potential_impact": "Bulleted financial loss exposure, regulatory sanction/penalty risk, misstatement, or customer/reputational consequence if unaddressed.",
   "recommendation": "Numbered practical remediation suggestions (1., 2., 3.) with ◦ Action, ◦ Owner Role, and ◦ Target Timeline sub-bullets.",
-  "verification_evidence": "Checklist (☐ ...) of specific documentary or system evidence Internal Audit should inspect during follow-up testing to close the finding."
+  "verification_evidence": "Checklist (☐ ...) of specific documentary or system evidence Internal Audit should inspect during follow-up testing to close the finding.",
+  "annex": null
 }
 """
 
@@ -153,10 +166,29 @@ class AuditReport:
     potential_impact: str
     recommendation: str
     verification_evidence: str
-    retrieved_chunks: list[RetrievedChunk]
+    retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
+    annex_title: str = ""
+    annex_columns: list[str] = field(default_factory=list)
+    annex_rows: list[list[str]] = field(default_factory=list)
+
+    def _annex_text_lines(self, max_rows: int | None = None) -> list[str]:
+        if not self.annex_columns or not self.annex_rows:
+            return []
+        lines = [self.annex_title or "Annex Schedule"]
+        lines.append(" | ".join(self.annex_columns))
+        rows = self.annex_rows[:max_rows] if max_rows else self.annex_rows
+        for r in rows:
+            lines.append(" | ".join(str(c) for c in r))
+        if max_rows and len(self.annex_rows) > max_rows:
+            lines.append(f"... ({len(self.annex_rows) - max_rows} more rows in .xlsx/.docx export)")
+        return lines
 
     def to_telegram_html(self) -> str:
         """Render strictly the 9 structured banking audit sections using safe Telegram HTML."""
+        annex_block = ""
+        if self.annex_columns and self.annex_rows:
+            preview = "\n".join(self._annex_text_lines(max_rows=8))
+            annex_block = f"\n\n📎 <b>Annex Schedule</b>\n<pre>{html.escape(preview)}</pre>"
         return (
             f"📌 <b>1. Condition</b>\n{html.escape(self.condition)}\n\n"
             f"📜 <b>2. Criteria</b>\n{html.escape(self.criteria)}\n\n"
@@ -167,9 +199,13 @@ class AuditReport:
             f"💥 <b>7. Potential Impact / Exposure</b>\n{html.escape(self.potential_impact)}\n\n"
             f"🛠️ <b>8. Recommendation &amp; Action Plan</b>\n{html.escape(self.recommendation)}\n\n"
             f"✅ <b>9. Verification Evidence for Closure</b>\n{html.escape(self.verification_evidence)}"
+            f"{annex_block}"
         )
 
     def to_plain_text(self) -> str:
+        annex_block = ""
+        if self.annex_columns and self.annex_rows:
+            annex_block = "\n\n" + "\n".join(self._annex_text_lines())
         return (
             f"1. Condition\n{self.condition}\n\n"
             f"2. Criteria\n{self.criteria}\n\n"
@@ -180,6 +216,7 @@ class AuditReport:
             f"7. Potential Impact / Exposure\n{self.potential_impact}\n\n"
             f"8. Recommendation & Action Plan\n{self.recommendation}\n\n"
             f"9. Verification Evidence for Closure\n{self.verification_evidence}"
+            f"{annex_block}"
         )
 
 
@@ -274,7 +311,7 @@ def _extract_json_payload(raw_text: str) -> dict[str, str] | None:
     out: dict[str, str] = {}
     for k, v in parsed.items():
         lk = str(k).lower()
-        if v is None:
+        if v is None or lk == "annex":
             continue
         if lk in checklist_keys:
             out[lk] = _coerce_value_to_formatted_text(v, numbered=False, bullet="☐")
@@ -283,6 +320,38 @@ def _extract_json_payload(raw_text: str) -> dict[str, str] | None:
         else:
             out[lk] = _coerce_value_to_formatted_text(v, numbered=False, bullet="•")
     return out
+
+
+def _extract_annex_payload(raw_text: str) -> tuple[str, list[str], list[list[str]]]:
+    parsed = _extract_raw_json_dict(raw_text)
+    if not parsed:
+        return "", [], []
+    annex = parsed.get("annex")
+    if not isinstance(annex, dict):
+        return "", [], []
+    title = str(annex.get("title") or "Annex Schedule").strip()
+    raw_cols = annex.get("columns")
+    raw_rows = annex.get("rows")
+    if not isinstance(raw_cols, list) or not isinstance(raw_rows, list) or not raw_cols or not raw_rows:
+        return "", [], []
+    cols = [str(c).strip() for c in raw_cols if str(c).strip()]
+    if not cols:
+        return "", [], []
+    rows: list[list[str]] = []
+    for r in raw_rows:
+        if isinstance(r, list):
+            vals = [str(x).strip() if x is not None else "" for x in r[: len(cols)]]
+            while len(vals) < len(cols):
+                vals.append("")
+            if any(vals):
+                rows.append(vals)
+        elif isinstance(r, dict):
+            vals = [str(r.get(c, "")).strip() for c in cols]
+            if any(vals):
+                rows.append(vals)
+    if not rows:
+        return "", [], []
+    return title, cols, rows
 
 
 def _extract_labeled_sections(raw_text: str) -> dict[str, str]:
@@ -535,6 +604,7 @@ class AuditEngine:
         )
 
         parsed = _extract_json_payload(raw_response) or _extract_labeled_sections(raw_response)
+        annex_title, annex_cols, annex_rows = _extract_annex_payload(raw_response)
 
         condition = parsed.get("condition") or finding
         criteria = parsed.get("criteria") or NO_POLICY_MESSAGE
@@ -571,6 +641,9 @@ class AuditEngine:
             recommendation=recommendation,
             verification_evidence=verification_evidence,
             retrieved_chunks=chunks,
+            annex_title=annex_title,
+            annex_columns=annex_cols,
+            annex_rows=annex_rows,
         )
 
     def draft_management_memo(self, report: AuditReport) -> str:

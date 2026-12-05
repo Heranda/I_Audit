@@ -142,6 +142,37 @@ def _append_single_finding_to_doc(
         rv = row.cells[1].paragraphs[0].add_run(v)
         rv.font.size = Pt(9.5)
 
+    # Structured Annex Schedule Table (Dr/Cr, Suspense Aging, Cash Management Excess, etc.)
+    if report.annex_columns and report.annex_rows:
+        doc.add_paragraph().paragraph_format.space_after = Pt(4)
+        ax_heading = doc.add_paragraph()
+        ax_run = ax_heading.add_run(report.annex_title or "Annex Schedule")
+        ax_run.bold = True
+        ax_run.font.size = Pt(10.5)
+        ax_run.font.color.rgb = RGBColor(0x0B, 0x1F, 0x3A)
+
+        n_cols = len(report.annex_columns)
+        ax_tbl = doc.add_table(rows=1 + len(report.annex_rows), cols=n_cols)
+        ax_tbl.style = "Table Grid"
+        ax_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+        for c_idx, col_name in enumerate(report.annex_columns):
+            cell = ax_tbl.rows[0].cells[c_idx]
+            _set_cell_shading(cell, "0B1F3A")
+            r = cell.paragraphs[0].add_run(str(col_name))
+            r.bold = True
+            r.font.size = Pt(8.5)
+            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+        for r_idx, row_vals in enumerate(report.annex_rows, start=1):
+            for c_idx in range(n_cols):
+                val = str(row_vals[c_idx]) if c_idx < len(row_vals) else ""
+                cell = ax_tbl.rows[r_idx].cells[c_idx]
+                if r_idx % 2 == 0:
+                    _set_cell_shading(cell, "F8FAFC")
+                r = cell.paragraphs[0].add_run(val)
+                r.font.size = Pt(8.5)
+
 
 def export_working_paper_docx(
     report: AuditReport | Sequence[AuditReport],
@@ -409,6 +440,49 @@ def export_issue_tracker_xlsx(
     ws_sum.column_dimensions["A"].width = 48
     ws_sum.column_dimensions["B"].width = 44
     ws_sum.column_dimensions["C"].width = 12
+
+    # Dedicated Annex Schedules sheet when any finding contains structured Dr/Cr, Aging, or Cash Excess rows
+    annex_reports = [
+        (f"{wp_ref}-{idx:02d}" if is_batch else wp_ref, rep)
+        for idx, rep in enumerate(reports, start=1)
+        if rep.annex_columns and rep.annex_rows
+    ]
+    if annex_reports:
+        ws_ax = wb.create_sheet("Annex Schedules")
+        gold_fill = PatternFill(start_color="B4832C", end_color="B4832C", fill_type="solid")
+        cur_row = 1
+        max_cols = 1
+        for item_ref, rep in annex_reports:
+            title_cell = ws_ax.cell(row=cur_row, column=1, value=f"{item_ref} — {rep.annex_title or 'Annex Schedule'}")
+            title_cell.font = Font(name="Calibri", size=11, bold=True, color="0B1F3A")
+            cur_row += 1
+
+            cols = ["Finding Ref", *rep.annex_columns]
+            max_cols = max(max_cols, len(cols))
+            for c_idx, col_name in enumerate(cols, start=1):
+                c = ws_ax.cell(row=cur_row, column=c_idx, value=col_name)
+                c.fill = header_fill if c_idx > 1 else gold_fill
+                c.font = header_font
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                c.border = border
+            ws_ax.row_dimensions[cur_row].height = 24
+            cur_row += 1
+
+            for r_vals in rep.annex_rows:
+                row_out = [item_ref, *[str(v) for v in r_vals[: len(rep.annex_columns)]]]
+                for c_idx, val in enumerate(row_out, start=1):
+                    c = ws_ax.cell(row=cur_row, column=c_idx, value=val)
+                    c.font = Font(name="Calibri", size=10)
+                    c.alignment = Alignment(vertical="top", wrap_text=True)
+                    c.border = border
+                ws_ax.row_dimensions[cur_row].height = 22
+                cur_row += 1
+
+            cur_row += 1
+
+        for c_idx in range(1, max_cols + 1):
+            col_letter = ws_ax.cell(row=1, column=c_idx).column_letter
+            ws_ax.column_dimensions[col_letter].width = 20 if c_idx == 1 else 22
 
     buf = io.BytesIO()
     wb.save(buf)

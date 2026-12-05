@@ -38,7 +38,7 @@ class GeminiLLMClient:
         cfg_kwargs: dict[str, object] = {
             "system_instruction": system_prompt,
             "temperature": temperature,
-            "max_output_tokens": 2048,
+            "max_output_tokens": 3072,
         }
         if self.model.startswith("gemini-3.") and "lite" not in self.model:
             cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
@@ -103,7 +103,7 @@ class OpenAICompatibleLLMClient:
                         {"role": "user", "content": user_prompt},
                     ],
                     temperature=temperature,
-                    max_tokens=2048,
+                    max_tokens=3072,
                 )
                 text = (resp.choices[0].message.content or "").strip()
                 if not text:

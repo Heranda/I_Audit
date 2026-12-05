@@ -1189,6 +1189,79 @@ def test_telegram_mini_app_init_data_auth_analyzer_batch_and_export(tmp_path: Pa
     asyncio.run(_run_http())
 
 
+def test_annex_schedule_extraction_docx_table_and_xlsx_tab(tmp_path: Path) -> None:
+    import io
+    from docx import Document
+    from openpyxl import load_workbook
+    from src.exporter import export_issue_tracker_xlsx, export_working_paper_docx
+    from src.llm_client import LLMProvider
+
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    create_all_samples(kb_dir)
+    store = KnowledgeBaseStore(db_path=tmp_path / "annex.db", embedding_client=EmbeddingClient())
+    store.sync_directory(kb_dir)
+
+    class _AnnexMockLLM(LLMProvider):
+        def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> str:
+            if "Strict Internal Audit Citation" in system_prompt:
+                return json.dumps(
+                    {"verified_criteria": "1. Branch Operations Manual — Page 1\n  • Requirement: Daily suspense clearing."}
+                )
+            return json.dumps(
+                {
+                    "condition": "Unreconciled suspense GL entries aged up to 45 days.",
+                    "criteria": "1. Branch Operations Manual — Page 1",
+                    "root_cause": "• Weak daily suspense review.",
+                    "risk_type": "Operational Risk",
+                    "risk_severity": "High — Aged suspense items.",
+                    "control_gap": "Operating Effectiveness Failure — Suspense clearing delayed.",
+                    "potential_impact": "• Potential misstatement.",
+                    "recommendation": "1. Clear aged suspense balances.\n  ◦ Owner: Branch Manager\n  ◦ Timeline: 7 days",
+                    "verification_evidence": "☐ Cleared Suspense GL Listing",
+                    "annex": {
+                        "title": "Annex A — Suspense Account Aging Schedule",
+                        "columns": [
+                            "Serial No.",
+                            "Branch",
+                            "GL Type / Account",
+                            "Dr / Cr",
+                            "Amount",
+                            "Date",
+                            "Aging",
+                            "Follow-Up Status",
+                        ],
+                        "rows": [
+                            ["8841", "Piassa", "System Suspense 1045201", "Dr", "ETB 125,000", "2026-10-20", "45 days", "Open"],
+                            ["8890", "Bole", "System Suspense 1045201", "Cr", "ETB 42,000", "2026-11-16", "18 days", "Open"],
+                        ],
+                    },
+                }
+            )
+
+    engine = AuditEngine(store=store, llm=_AnnexMockLLM(), top_k=6, min_relevance_score=0.01)
+    rep = engine.analyze_finding(
+        "Suspense GL 1045201 at Piassa Branch Serial #8841 Dr ETB 125,000 dated 2026-10-20 aged 45 days Open; Bole #8890 Cr ETB 42,000 aged 18 days Open"
+    )
+    assert rep.annex_title == "Annex A — Suspense Account Aging Schedule"
+    assert len(rep.annex_columns) == 8 and len(rep.annex_rows) == 2
+    assert "Annex Schedule" in rep.to_telegram_html()
+
+    # Verify .docx includes the Annex Schedule table
+    docx_bytes, _ = export_working_paper_docx(rep, "Auditor")
+    doc = Document(io.BytesIO(docx_bytes))
+    all_cells = [c.text for t in doc.tables for r in t.rows for c in r.cells]
+    assert "8841" in all_cells and "Piassa" in all_cells and "ETB 125,000" in all_cells
+
+    # Verify .xlsx includes dedicated "Annex Schedules" sheet
+    xlsx_bytes, _ = export_issue_tracker_xlsx([rep], "Auditor")
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert "Annex Schedules" in wb.sheetnames
+    ws_ax = wb["Annex Schedules"]
+    ax_vals = [ws_ax.cell(row=r, column=c).value for r in range(1, 6) for c in range(1, 10)]
+    assert "Serial No." in ax_vals and "8841" in ax_vals and "45 days" in ax_vals
+
+
 
 
 
