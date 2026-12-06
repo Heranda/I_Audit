@@ -2959,7 +2959,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <td><code>${escapeHtml(f.finding_id)}</code><div class="reg-note">${escapeHtml(f.engagement_id || "")}</div></td>
         <td>${escapeHtml(f.branch_code)}</td>
         <td>${escapeHtml(f.finding_title || "")}
-          <div class="reg-note">${escapeHtml(String(f.audit_area || "").slice(0, 48))}${f.recurrence_count > 1 ? ` · 🔁 repeat ×${f.recurrence_count}` : ""}</div></td>
+          <div class="reg-note">${escapeHtml(String(f.audit_area || "").slice(0, 48))}${f.recurrence_count > 1 ? ` · 🔁 repeat ×${f.recurrence_count}` : ""}${f.is_demo ? " · 🧪 DEMO" : ""}</div></td>
         <td>${sevChip(f.severity)}</td>
         <td>${statePill(f.status)}</td>
         <td>${money(f.exposure_etb)}</td>

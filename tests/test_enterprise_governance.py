@@ -845,3 +845,47 @@ def test_analyze_endpoint_masks_pii_before_model_and_rehydrates_output(tmp_path:
         await server.close_all_connections()
 
     asyncio.run(_run())
+
+
+# --------------------------------------------------------------------------- #
+# 9. Demo dataset: usable for acceptance testing without breaking segregation
+# --------------------------------------------------------------------------- #
+
+
+def test_demo_dataset_is_authored_by_a_pseudo_identity(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "demo.db")
+    officer = _actor(0, "admin", is_admin=True)
+
+    created = repo.seed_demo(officer)
+    assert created == {"engagements": 3, "findings": 4, "tickets": 0}
+
+    findings = repo.list_findings(officer)
+    assert len(findings) == 4
+    # The officer who loaded the demo is not its author, so maker-checker is intact.
+    assert {int(f["created_by"]) for f in findings} == {AuditRepository.DEMO_AUTHOR_ID}
+    assert all(f["is_demo"] for f in findings)
+    assert all(f["status"] == "submitted" for f in findings)
+
+    # ...which means the same officer can review and approve them.
+    queue = repo.review_queue(officer)
+    assert queue["to_review_count"] == 4
+    first = findings[0]["finding_id"]
+    repo.transition_finding(officer, first, "review", note="Demo review.")
+    repo.transition_finding(officer, first, "approve", note="Demo approval.")
+    assert repo.get_finding(officer, first)["status"] == "approved"
+
+    # It is a one-shot dataset.
+    with pytest.raises(Exception):
+        repo.seed_demo(officer)
+
+
+def test_demo_dataset_cannot_be_seeded_outside_the_officer_scope(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "demo2.db")
+    district_only = _actor(
+        4001, "district_manager", districts=["ADW"], extra_perms={"manage_audit_plan": True}
+    )
+    # The demo dataset spans three districts, so a single-district officer must be refused
+    # rather than silently given cross-district records.
+    with pytest.raises(AuditAccessError):
+        repo.seed_demo(district_only)
+    assert repo.list_findings(district_only) == []

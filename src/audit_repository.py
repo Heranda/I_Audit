@@ -761,6 +761,7 @@ class AuditRepository:
             "transaction_date": str(payload.get("transaction_date") or "")[:10],
             "target_due_date": str(payload.get("target_due_date") or "")[:10],
             "action_owner": str(payload.get("action_owner") or "")[:120],
+            "is_demo": bool(payload.get("is_demo")),
             "follow_up_status": str(payload.get("follow_up_status") or "Unrectified")[:24],
             "annex_title": str(payload.get("annex_title") or "")[:200],
             "annex_columns": payload.get("annex_columns") or [],
@@ -1814,11 +1815,31 @@ class AuditRepository:
         self._log(actor, f"REPORT_CONSOLIDATED_{kind.upper()}", filename, f"sha256={hashlib.sha256(content).hexdigest()[:16]}")
         return content, data, filename
 
+    DEMO_AUTHOR_ID = -777
+    DEMO_AUTHOR_NAME = "demo_seed"
+
     def seed_demo(self, actor: Actor) -> dict[str, Any]:
-        """Create a small, clearly-labelled demo dataset for acceptance testing."""
+        """Create a small, clearly-labelled demo dataset for acceptance testing.
+
+        The demo records are authored by a reserved pseudo-identity so that the
+        officer who loads them is not their author: segregation of duties then
+        allows that same officer to review, approve and lock them, which is what
+        an acceptance test needs to exercise.
+        """
         self._require(actor, "manage_audit_plan", "demo.seed")
         if self.store.get("meta", "demo_seed_v1"):
             raise AuditError("Demo dataset already exists; it is seeded only once.", code="duplicate", status=409)
+        actor = Actor(
+            user_id=self.DEMO_AUTHOR_ID,
+            username=self.DEMO_AUTHOR_NAME,
+            role="auditor",
+            role_label="Demo dataset (automated)",
+            is_admin=False,
+            permissions=dict(actor.permissions),
+            districts=list(actor.districts),
+            branches=list(actor.branches),
+            unit="Demo",
+        )
         created = {"engagements": 0, "findings": 0, "tickets": 0}
         demo = [
             ("ADE-002", "2026-10", "Cash Management", "high", "Vault cash held above approved limit for 3 consecutive days", 250000),
@@ -1866,6 +1887,6 @@ class AuditRepository:
                 self.transition_finding(actor, finding["finding_id"], "submit")
             except AuditError:
                 pass
-        self.store.put("meta", "demo_seed_v1", {"at": utc_now(), "by": actor.user_id})
+        self.store.put("meta", "demo_seed_v1", {"at": utc_now(), "by": actor.username})
         self._log(actor, "DEMO_SEED", "pilot", json.dumps(created))
         return created
