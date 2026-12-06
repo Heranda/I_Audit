@@ -935,12 +935,21 @@ class AuditRepository:
 
     def review_queue(self, actor: Actor) -> dict[str, Any]:
         """Findings waiting on *this* role, split by the decision required."""
-        queue = {"to_review": [], "to_approve": [], "to_lock": [], "returned_to_me": [], "scope": scope_label(scope_of(actor))}
+        queue = {
+            "to_review": [],
+            "to_approve": [],
+            "to_lock": [],
+            "returned_to_me": [],
+            "self_authored_waiting": 0,
+            "scope": scope_label(scope_of(actor)),
+        }
         findings = self.list_findings(actor)
         for finding in findings:
             status = str(finding.get("status"))
             author = int(finding.get("created_by") or 0)
             is_author = author == actor.user_id
+            if is_author and status in {"submitted", "reviewed", "approved"}:
+                queue["self_authored_waiting"] += 1
             if status == "submitted" and actor.can("review_findings") and not is_author:
                 queue["to_review"].append(finding)
             elif status == "reviewed" and actor.can("approve_reports") and not is_author:
@@ -952,6 +961,12 @@ class AuditRepository:
         for key in ("to_review", "to_approve", "to_lock", "returned_to_me"):
             queue[key] = queue[key][:100]
             queue[f"{key}_count"] = len(queue[key])
+        queue["self_authored_note"] = (
+            f"{queue['self_authored_waiting']} of your own finding(s) are waiting on another officer — "
+            "segregation of duties prevents you from reviewing or approving your own work."
+            if queue["self_authored_waiting"]
+            else ""
+        )
         return queue
 
     # ------------------------------------------------------------------ #

@@ -2833,6 +2833,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         ["returned_to_me", "↩ Returned to me", "submit"],
       ];
       let html = `<div class="reg-note" style="margin-bottom:8px;">Scope: ${escapeHtml(q.scope || "")}</div>`;
+      if (q.self_authored_note) {
+        html += `<div class="scope-banner" style="background:var(--crimson-bg);border-color:rgba(185,28,28,.3);color:var(--crimson-text);">⚖️ ${escapeHtml(q.self_authored_note)}</div>`;
+      }
       for (const [key, label] of groups) {
         const items = q[key] || [];
         html += `<div class="sec-block"><div class="sec-title">${label} (${items.length})</div>`;

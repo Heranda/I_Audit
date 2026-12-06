@@ -737,7 +737,9 @@ def test_enterprise_http_api_scope_permissions_and_workflow(tmp_path: Path) -> N
         # Review queue reflects the reviewer's pending work.
         status, raw = await asyncio.to_thread(_req, "/api/review-queue", "GET", lead_h)
         assert status == 200
-        assert json.loads(raw)["queue"]["to_review_count"] == 1
+        queue = json.loads(raw)["queue"]
+        assert queue["to_review_count"] == 1
+        assert queue["self_authored_waiting"] == 0  # the lead did not author this finding
 
         server.stop()
         await server.close_all_connections()
