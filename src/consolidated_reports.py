@@ -53,6 +53,32 @@ from .board_reports import (
     period_bounds,
     previous_period,
 )
+from .report_narrative import (
+    AGEING_EXPLANATION,
+    METHOD_STEPS,
+    RATING_EXPLANATION,
+    SEVERITY_EXPLANATION,
+    ageing_commentary,
+    board_asks,
+    board_key_messages,
+    branch_commentary,
+    consolidated_overview,
+    coverage_commentary,
+    district_commentary,
+    document_control,
+    evidence_commentary,
+    exposure_commentary,
+    finding_register_rows,
+    glossary,
+    how_to_read,
+    management_actions_requested,
+    movement,
+    qaip_commentary,
+    recurrence_commentary,
+    regulatory_commentary,
+    sign_off_statement,
+    trend_commentary,
+)
 from .workflow import rate_branch, utc_now
 
 SEVERITIES = ("critical", "high", "medium", "low", "informational")
@@ -474,6 +500,108 @@ def build_consolidated_data(
         "qaip": qaip or {},
         "decisions": decisions or {},
     }
+    payload["period_findings"] = [
+        {
+            "finding_id": f.get("finding_id"),
+            "branch_code": f.get("branch_code"),
+            "district_code": f.get("district_code"),
+            "audit_area": f.get("audit_area"),
+            "finding_title": f.get("finding_title"),
+            "severity": f.get("severity"),
+            "exposure_etb": float(f.get("exposure_etb") or 0),
+            "status": f.get("status"),
+            "action_owner": f.get("action_owner"),
+            "target_due_date": str(f.get("target_due_date") or "")[:10],
+        }
+        for f in current
+    ]
+
+    payload["narrative"] = {
+        "overview": consolidated_overview(payload),
+        "key_messages": board_key_messages(
+            {
+                "current": {
+                    "findings_total": kpis["findings_period"],
+                    "branches_audited": kpis["branches_audited"],
+                    "branches_in_scope": kpis["branches_in_scope"],
+                    "open_findings": kpis["findings_open"],
+                    "exposure_etb": kpis["exposure_period"],
+                    "by_severity": kpis["severity"],
+                },
+                "period": period,
+                "period_label": label,
+                "follow_up": {"open": kpis["tickets_open"], "overdue": kpis["tickets_overdue"]},
+                "coverage": coverage,
+                "ratings": rating_distribution,
+                "systemic_clusters": systemic,
+                "top_exposure": [
+                    {"finding_id": f["finding_id"], "branch_code": f["branch_code"], "exposure_etb": f["exposure_etb"]}
+                    for f in payload["top_exposure"]
+                ],
+                "nbe": {"findings_citing_nbe_or_directive": kpis["nbe_related"]},
+            }
+        ),
+        "asks": board_asks(
+            {
+                "current": {
+                    "findings_total": kpis["findings_period"],
+                    "branches_audited": kpis["branches_audited"],
+                    "open_findings": kpis["findings_open"],
+                    "exposure_etb": kpis["exposure_period"],
+                    "by_severity": kpis["severity"],
+                },
+                "period": period,
+                "follow_up": {"open": kpis["tickets_open"], "overdue": kpis["tickets_overdue"]},
+                "coverage": coverage,
+                "systemic_clusters": systemic,
+            }
+        ),
+        "management_actions": management_actions_requested(payload),
+        "commentary": {
+            "districts": district_commentary(district_rows),
+            "branches": branch_commentary(branch_rows),
+            "heatmap": (
+                "The heatmap shows where findings concentrate by control area and district. Reading across a row "
+                "shows whether a weakness is enterprise-wide; reading down a column shows whether a district has "
+                "a supervision problem."
+                if areas and heat_districts
+                else "No findings are available to map for this period."
+            ),
+            "ratings": (
+                "Ratings are computed from the register: open findings attract their severity weight, rectified "
+                "findings a reduced weight and recurrent findings a further penalty. A branch therefore improves "
+                "only when remediation is verified."
+            ),
+            "trend": trend_commentary(trend),
+            "systemic": (
+                f"{len(systemic)} control failure(s) appear in three or more branches and are therefore treated "
+                "as enterprise patterns rather than branch exceptions."
+                if systemic
+                else "No control failure reached the three-branch threshold in this scope."
+            ),
+            "recurrence": recurrence_commentary(recurring),
+            "exposure": exposure_commentary(payload["top_exposure"], kpis["exposure_period"]),
+            "ageing": ageing_commentary(payload["ageing"]),
+            "regulatory": regulatory_commentary(payload["nbe"], kpis),
+            "coverage": coverage_commentary(coverage, len(in_scope_branches)),
+            "evidence": evidence_commentary(payload["evidence"]),
+            "qaip": qaip_commentary(qaip or {}),
+        },
+        "how_to_read": how_to_read("management"),
+        "methodology": [],
+        "sign_off": sign_off_statement("management"),
+        "document_control": document_control(
+            payload,
+            "Executive management and Board Audit Committee",
+            "CIAO · Executive Management · Board Audit Committee (on approval)",
+        ),
+    }
+    payload["narrative"]["methodology"] = [
+        f"This report covers {label} and was generated on {payload['generated_at']} from the audit register. "
+        "It consolidates the enterprise, district and branch positions from the same data, so the totals in "
+        "section 2 reconcile to the district table in section 3 and to the branch table in section 4.",
+    ] + list(METHOD_STEPS)
+
     payload["consolidated_hash"] = consolidated_hash(payload)
     return payload
 
@@ -589,6 +717,28 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         italic=True,
         color=GREY,
     )
+    _body(
+        doc,
+        "This report explains the position rather than only tabulating it. Every section states what the table "
+        "shows, what changed and why, what it implies, and what is being asked of the reader. The figures are "
+        "produced by the audit register at generation time and identified by the hash on the cover.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
+    doc.add_page_break()
+
+    narrative = data.get("narrative") or {}
+    _heading(doc, "How to read this report")
+    for line in narrative.get("how_to_read") or []:
+        para = doc.add_paragraph(style="List Bullet")
+        run = para.add_run(line)
+        run.font.size = Pt(9.5)
+
+    _heading(doc, "Basis of preparation and methodology")
+    for paragraph in narrative.get("methodology") or []:
+        _body(doc, str(paragraph), size=9.5)
+
     doc.add_page_break()
 
     # ---- contents ---------------------------------------------------------
@@ -610,6 +760,11 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         "14. Evidence custody and retention",
         "15. Quality assurance and IIA Standards conformance",
         "16. Governance sign-off",
+        "17. Management actions requested",
+        "Appendix A — Findings register for the period",
+        "Appendix B — Severity, rating and definition reference",
+        "Appendix C — Basis of preparation, data quality and limitations",
+        "Document control",
     ]
     for line in contents:
         para = doc.add_paragraph()
@@ -619,6 +774,8 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
 
     # ---- 1. executive summary --------------------------------------------
     _heading(doc, "1. Executive summary")
+    for paragraph in (data.get("narrative") or {}).get("overview") or []:
+        _body(doc, str(paragraph), size=9.5)
     summary_lines = [
         f"{kpis.get('findings_period', 0)} finding(s) were recorded in {data.get('period_label')}, "
         f"a change of {_delta(kpis.get('findings_period'), kpis.get('findings_prior'))} against {data.get('prior_period')}.",
@@ -647,6 +804,31 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
             f"{(qaip.get('standards') or {}).get('covered_pct', 0)}%.",
             size=9,
         )
+
+    _heading(doc, "1.1 Key messages for management and the Board", 12)
+    for index, message in enumerate((data.get("narrative") or {}).get("key_messages") or [], start=1):
+        para = doc.add_paragraph()
+        run = para.add_run(f"{index}. {message.get('headline', '')}")
+        run.bold = True
+        run.font.size = Pt(10.5)
+        run.font.color.rgb = NAVY
+        para.paragraph_format.space_before = Pt(6)
+        _body(doc, str(message.get("body") or ""), size=9.5)
+        if message.get("ask"):
+            ask_para = doc.add_paragraph()
+            run = ask_para.add_run("Implication: ")
+            run.bold = True
+            run.font.size = Pt(9.5)
+            run.font.color.rgb = GOLD
+            run2 = ask_para.add_run(str(message.get("ask")))
+            run2.font.size = Pt(9.5)
+            run2.italic = True
+
+    _heading(doc, "1.2 What the Board Audit Committee is asked to note and approve", 12)
+    for ask in (data.get("narrative") or {}).get("asks") or []:
+        para = doc.add_paragraph(style="List Number")
+        run = para.add_run(str(ask))
+        run.font.size = Pt(9.5)
 
     # ---- 2. scorecard -----------------------------------------------------
     _heading(doc, "2. Enterprise scorecard")
@@ -696,6 +878,8 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
     else:
         _body(doc, "No district activity in this period.", size=9)
 
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("districts") or "", size=9.5)
+
     # ---- 4. branches ------------------------------------------------------
     doc.add_page_break()
     _heading(doc, "4. Consolidated position by branch")
@@ -738,6 +922,8 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
             if fill and index < len(table.rows):
                 _shade(table.rows[index].cells[2], fill)
 
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("branches") or "", size=9.5)
+
     # ---- 5. heatmap -------------------------------------------------------
     _heading(doc, "5. Control weakness heatmap (audit area × district)")
     heat = data.get("heat_matrix") or {}
@@ -762,6 +948,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
                 _shade(table.rows[r_idx].cells[c_idx], HEAT_FILLS[intensity])
     else:
         _body(doc, "No findings to heat-map in this period.", size=9)
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("heatmap") or "", size=9.5)
 
     # ---- 6. rating distribution ------------------------------------------
     _heading(doc, "6. Branch rating distribution")
@@ -772,6 +959,15 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         ["Rating", "Branches", "Share"],
         [[rating, str(distribution.get(rating, 0)), f"{round(100.0 * distribution.get(rating, 0) / total_branches, 1)}%"] for rating in RATING_ORDER],
         widths=[4.2, 2.4, 2.4],
+    )
+
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("ratings") or "", size=9.5)
+    _table(
+        doc,
+        ["Rating band", "What the score means"],
+        [[band, meaning] for band, meaning in RATING_EXPLANATION],
+        widths=[3.0, 13.0],
+        font_size=8,
     )
 
     # ---- 7. trend ---------------------------------------------------------
@@ -797,6 +993,8 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         font_size=7.5,
     )
 
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("trend") or "", size=9.5)
+
     # ---- 8. systemic patterns --------------------------------------------
     doc.add_page_break()
     _heading(doc, "8. Systemic control patterns (≥3 branches)")
@@ -821,6 +1019,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         )
     else:
         _body(doc, "No control failure is present in three or more branches in this scope.", size=9)
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("systemic") or "", size=9.5)
 
     # ---- 9. recurrence ----------------------------------------------------
     _heading(doc, "9. Recurring findings across periods")
@@ -837,6 +1036,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         )
     else:
         _body(doc, "No control failure has recurred across reporting periods in this scope.", size=9)
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("recurrence") or "", size=9.5)
 
     # ---- 10. exposures ----------------------------------------------------
     _heading(doc, "10. Highest quantified exposures")
@@ -862,6 +1062,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         )
     else:
         _body(doc, "No quantified exposure recorded in this period.", size=9)
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("exposure") or "", size=9.5)
 
     # ---- 11. ageing -------------------------------------------------------
     _heading(doc, "11. Management action plan ageing")
@@ -871,9 +1072,17 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         f"{ageing.get('open', 0)} open action(s); {ageing.get('overdue', 0)} past target date.",
         size=9,
     )
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("ageing") or "", size=9.5)
     bucket_rows = [[bucket, str(count)] for bucket, count in sorted((ageing.get("buckets") or {}).items())]
     if bucket_rows:
         _table(doc, ["Ageing bucket", "Actions"], bucket_rows, widths=[5.0, 2.4])
+    _table(
+        doc,
+        ["Ageing band", "What it means and what happens"],
+        [[band, meaning] for band, meaning in AGEING_EXPLANATION],
+        widths=[3.4, 12.6],
+        font_size=8,
+    )
     if ageing.get("items"):
         _table(
             doc,
@@ -909,6 +1118,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         ],
         widths=[9.0, 3.0],
     )
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("regulatory") or "", size=9.5)
     _body(doc, str(nbe.get("statement") or ""), size=8.5, italic=True, color=GREY)
 
     # ---- 13. coverage -----------------------------------------------------
@@ -926,6 +1136,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         ],
         widths=[9.0, 3.0],
     )
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("coverage") or "", size=9.5)
     if coverage.get("overdue_branch_codes"):
         _body(doc, "Branches past their next-audit date: " + ", ".join(str(c) for c in coverage["overdue_branch_codes"]), size=8.5)
 
@@ -944,6 +1155,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         + [[f"Retention class {key}", str(value)] for key, value in sorted((evidence.get("retention_classes") or {}).items())],
         widths=[9.0, 3.0],
     )
+    _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("evidence") or "", size=9.5)
     _body(
         doc,
         "Evidence objects are encrypted before storage, addressed by SHA-256, re-verified on every read, and sealed "
@@ -957,6 +1169,7 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
     doc.add_page_break()
     _heading(doc, "15. Quality assurance and IIA Standards conformance")
     if qaip:
+        _body(doc, ((data.get("narrative") or {}).get("commentary") or {}).get("qaip") or "", size=9.5)
         _table(
             doc,
             ["QAIP metric", "Result", "Target", "Rating"],
@@ -1013,8 +1226,98 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
         ],
         widths=[5.4, 4.0, 2.6, 2.0],
     )
+    _body(doc, str((data.get("narrative") or {}).get("sign_off") or ""), size=8.5, italic=True, color=GREY)
     _body(doc, f"Report hash (SHA-256): {data.get('consolidated_hash')}", size=7.5, italic=True, color=GREY)
     _body(doc, f"Period: {data.get('period')} · Scope: {scope.get('label')} · Generated: {data.get('generated_at')}", size=7.5, italic=True, color=GREY)
+
+    # ---- 17. management actions requested --------------------------------
+    doc.add_page_break()
+    _heading(doc, "17. Management actions requested")
+    _body(
+        doc,
+        "These are the actions the report asks of executive management. Each one is traceable to a section "
+        "above and to a row in the follow-up register, and each will be re-presented in the next period until "
+        "it is delivered or formally re-dated.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
+    for index, action in enumerate((data.get("narrative") or {}).get("management_actions") or [], start=1):
+        para = doc.add_paragraph()
+        run = para.add_run(f"{index}. ")
+        run.bold = True
+        run.font.size = Pt(9.5)
+        run2 = para.add_run(str(action))
+        run2.font.size = Pt(9.5)
+
+    # ---- appendix A: findings register -----------------------------------
+    _heading(doc, "Appendix A — Findings register for the period")
+    register_rows = finding_register_rows(data.get("period_findings") or [])
+    if register_rows:
+        _body(
+            doc,
+            f"{len(data.get('period_findings') or [])} finding(s) recorded in {data.get('period')}, ordered by "
+            "severity then by quantified exposure.",
+            size=9,
+            italic=True,
+            color=GREY,
+        )
+        _table(
+            doc,
+            ["Finding", "Branch", "Audit area", "Title", "Severity", "Exposure", "State", "Owner", "Target"],
+            register_rows,
+            widths=[1.7, 1.4, 2.0, 4.0, 1.4, 1.9, 1.4, 1.9, 1.5],
+            font_size=6.5,
+        )
+    else:
+        _body(doc, "No finding was recorded in this period for this scope.", size=9, italic=True, color=GREY)
+
+    # ---- appendix B: definitions -----------------------------------------
+    _heading(doc, "Appendix B — Severity, rating and definition reference")
+    _table(
+        doc,
+        ["Severity", "What it means", "Reporting response required"],
+        [[band, meaning, response] for band, meaning, response in SEVERITY_EXPLANATION],
+        widths=[1.8, 8.4, 5.8],
+        font_size=7.5,
+    )
+    _table(
+        doc,
+        ["Term", "Definition used in this report"],
+        [[term, definition] for term, definition in glossary()],
+        widths=[3.2, 12.8],
+        font_size=7.5,
+    )
+
+    # ---- appendix C: data quality ----------------------------------------
+    _heading(doc, "Appendix C — Basis of preparation, data quality and limitations")
+    for note in (
+        "Figures are point-in-time as at the generation timestamp on the cover; the report is not restated after "
+        "circulation.",
+        "Exposure is the auditor's quantification of the effect recorded in the finding. It is not a provision, "
+        "a regulatory capital figure or an audited financial amount.",
+        "Branch ratings depend on the completeness of the register: a branch with no engagement in the period is "
+        "shown as Not rated.",
+        "Counts of branches audited reflect findings activity, not the full scope of procedures performed.",
+        "Systemic and recurrence analysis uses finding fingerprints; two findings with different wording but the "
+        "same control reference and root cause are treated as the same pattern.",
+        "Aggregations covering fewer than three branches are withheld so that small groups cannot be re-identified.",
+        "This report is internal audit work product. It is not a regulatory return and does not substitute for "
+        "the bank's own reporting to the National Bank of Ethiopia.",
+    ):
+        para = doc.add_paragraph(style="List Bullet")
+        run = para.add_run(note)
+        run.font.size = Pt(9)
+
+    # ---- document control ------------------------------------------------
+    _heading(doc, "Document control")
+    _table(
+        doc,
+        ["Field", "Detail"],
+        [[str(row[0]), str(row[1])] for row in ((data.get("narrative") or {}).get("document_control") or [])],
+        widths=[4.0, 12.0],
+        font_size=8,
+    )
 
     stream = io.BytesIO()
     doc.save(stream)

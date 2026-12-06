@@ -28,6 +28,18 @@ GOLD = RGBColor(0x8C, 0x5D, 0x12)
 GREY = RGBColor(0x47, 0x55, 0x69)
 HDR_FILL = "0B1F3A"
 ALT_FILL = "F1F5F9"
+from .report_narrative import (  # noqa: E402  (no cycle: narrative imports nothing local)
+    AGEING_EXPLANATION,
+    RATING_EXPLANATION,
+    SEVERITY_EXPLANATION,
+    board_asks,
+    board_key_messages,
+    board_methodology,
+    board_reading,
+    glossary,
+    severity_summary,
+)
+
 HEAT_FILLS = ("F8FAFC", "FDE8E8", "F9C6C6", "E88B8B", "C0504D")
 
 
@@ -222,7 +234,7 @@ def build_pack_data(
         if str(b.get("next_audit_due") or "")[:10] and str(b.get("next_audit_due"))[:10] < datetime.now(timezone.utc).date().isoformat()
     ]
 
-    return {
+    pack: dict[str, Any] = {
         "period": period_key,
         "period_label": label,
         "period_start": start.isoformat(),
@@ -291,7 +303,37 @@ def build_pack_data(
                 "this report unless a finding explicitly cites the directive in its criteria."
             ),
         },
+        "period_findings": [
+            {
+                "finding_id": f.get("finding_id"),
+                "branch_code": f.get("branch_code"),
+                "audit_area": f.get("audit_area"),
+                "finding_title": f.get("finding_title"),
+                "severity": f.get("severity"),
+                "exposure_etb": float(f.get("exposure_etb") or 0),
+                "status": f.get("status"),
+                "action_owner": f.get("action_owner"),
+                "target_due_date": str(f.get("target_due_date") or "")[:10],
+            }
+            for f in sorted(
+                scoped_findings,
+                key=lambda item: (
+                    {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}.get(
+                        str(item.get("severity") or "medium").lower(), 5
+                    ),
+                    -float(item.get("exposure_etb") or 0),
+                ),
+            )[:120]
+        ],
     }
+    pack["narrative"] = {
+        "key_messages": board_key_messages(pack),
+        "asks": board_asks(pack),
+        "reading": board_reading(pack),
+        "methodology": board_methodology(pack),
+        "severity_summary": severity_summary(pack.get("current", {})),
+    }
+    return pack
 
 
 def pack_hash(data: dict[str, Any]) -> str:
@@ -414,6 +456,45 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
     ]
     _table(doc, ["Field", "Detail"], meta_rows, [4.5, 11.5])
 
+    narrative = data.get("narrative") or {}
+    _body(
+        doc,
+        "This pack explains the position, not only the numbers. Each section states what the table shows, what "
+        "has changed and why, and what the Committee is being asked to do about it. Locking the period freezes "
+        "the content and its SHA-256 in the immutable audit trail.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
+
+    doc.add_page_break()
+
+    # ---- how to read ------------------------------------------------------
+    _heading(doc, "How to read this pack")
+    reading_guide = [
+        "Section 1 is the message. Sections 2 to 4 establish the size and shape of the position: totals, "
+        "control areas and district concentrations, then branch ratings.",
+        "Sections 5 to 6 move from individual findings to the two things that matter at Board level: patterns "
+        "that repeat across branches, and the findings carrying the largest quantified exposure.",
+        "Section 7 is the accountability section: management action plans, their age and what happens when they "
+        "fall overdue.",
+        "Sections 8 to 9 set the position against the regulatory criteria and against the audit plan, so that a "
+        "quiet period cannot be mistaken for a clean one.",
+        "Appendices A to C give the underlying finding list, the definitions used in every table, and the basis "
+        "of preparation including the limitations of the data.",
+        "Section 13 identifies who prepared, reviewed and approved this pack. Nothing in the pack is final until "
+        "it is signed and the period is locked.",
+    ]
+    for line in reading_guide:
+        para = doc.add_paragraph(style="List Bullet")
+        run = para.add_run(line)
+        run.font.size = Pt(9.5)
+
+    # ---- basis of preparation --------------------------------------------
+    _heading(doc, "Basis of preparation and methodology")
+    for paragraph in (narrative.get("methodology") or []):
+        _body(doc, paragraph, size=9.5)
+
     doc.add_page_break()
 
     # ---- executive summary ----------------------------------------------
@@ -433,10 +514,43 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         f"{cur.get('nbe_related', 0)} finding(s) cite National Bank of Ethiopia directives or approved "
         "procedures in their criteria (section 8).",
     ]
+    _body(
+        doc,
+        "The summary below is written for the Committee rather than for the auditor: it states the position, "
+        "the direction of travel and the consequence of inaction, in that order.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
     for line in summary_lines:
         p = doc.add_paragraph(style="List Bullet")
         run = p.add_run(line)
         run.font.size = Pt(10)
+
+    _heading(doc, "1.1 Key messages", 12)
+    for index, message in enumerate(narrative.get("key_messages") or [], start=1):
+        para = doc.add_paragraph()
+        run = para.add_run(f"{index}. {message.get('headline', '')}")
+        run.bold = True
+        run.font.size = Pt(10.5)
+        run.font.color.rgb = NAVY
+        para.paragraph_format.space_before = Pt(6)
+        _body(doc, str(message.get("body") or ""), size=9.5)
+        if message.get("ask"):
+            ask_para = doc.add_paragraph()
+            run = ask_para.add_run("Implication: ")
+            run.bold = True
+            run.font.size = Pt(9.5)
+            run.font.color.rgb = GOLD
+            run2 = ask_para.add_run(str(message.get("ask")))
+            run2.font.size = Pt(9.5)
+            run2.italic = True
+
+    _heading(doc, "1.2 What the Committee is asked to note and approve", 12)
+    for ask in narrative.get("asks") or []:
+        para = doc.add_paragraph(style="List Number")
+        run = para.add_run(str(ask))
+        run.font.size = Pt(9.5)
 
     # ---- enterprise KPIs -------------------------------------------------
     _heading(doc, "2. Enterprise Audit KPIs")
@@ -454,6 +568,16 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         ["Branches past audit due date", str(data.get("coverage", {}).get("overdue_branches", 0))],
     ]
     _table(doc, ["Indicator", "Value"], kpi_rows, [9.0, 7.0])
+    _body(doc, narrative.get("reading", {}).get("severity") or "", size=9.5)
+    _body(
+        doc,
+        "The severity profile is the Committee's primary filter. A period with many medium findings and no "
+        "critical findings is a different conversation from one with a single critical finding carrying a large "
+        "exposure, even where the totals look similar.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
 
     # ---- heatmap ---------------------------------------------------------
     _heading(doc, "3. Control Weakness Heatmap (findings by audit area × district)")
@@ -489,6 +613,7 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
                 _shade(cell, fill)
     else:
         _body(doc, "No findings were recorded in this period.", italic=True, color=GREY)
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("heatmap") or "", size=9.5)
 
     # ---- ratings ---------------------------------------------------------
     _heading(doc, "4. Branch Rating Distribution")
@@ -499,6 +624,16 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         _table(doc, ["Branch rating", "Branches"], rating_rows, [9.0, 7.0])
     else:
         _body(doc, "No branch ratings computed for this period.", italic=True, color=GREY)
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("ratings") or "", size=9.5)
+    _body(
+        doc,
+        "The bands are fixed and cannot be edited: 85–100 Strong, 70–84 Satisfactory, 55–69 Needs Improvement, "
+        "35–54 Unsatisfactory, below 35 Critical. A branch with no evaluated finding is shown as Not rated "
+        "rather than being assumed satisfactory.",
+        size=9,
+        italic=True,
+        color=GREY,
+    )
 
     # ---- systemic --------------------------------------------------------
     _heading(doc, "5. Systemic Control Patterns (detected across ≥3 branches)")
@@ -521,6 +656,7 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         )
     else:
         _body(doc, "No control failure was detected in three or more branches in this period.", italic=True, color=GREY)
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("systemic") or "", size=9.5)
 
     # ---- top exposures ---------------------------------------------------
     _heading(doc, "6. Highest Quantified Exposures")
@@ -535,6 +671,7 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         )
     else:
         _body(doc, "No findings with a quantified monetary exposure in this period.", italic=True, color=GREY)
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("exposure") or "", size=9.5)
 
     # ---- follow-up -------------------------------------------------------
     _heading(doc, "7. Management Action Plan — Follow-Up Status")
@@ -550,6 +687,9 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         ],
         [9.0, 7.0],
     )
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("ageing") or "", size=9.5)
+    _body(doc, "Escalation protocol applied to management actions:", size=9)
+    _table(doc, ["Ageing band", "What it means and what happens"], [[band, meaning] for band, meaning in AGEING_EXPLANATION], [3.4, 12.6], font_size=8)
     if fu.get("overdue_items"):
         _body(doc, "Overdue items requiring executive attention:", size=9.5)
         _table(
@@ -564,6 +704,7 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
     _heading(doc, "8. Regulatory (NBE) Compliance Summary")
     nbe = data.get("nbe", {})
     _body(doc, nbe.get("statement", ""), size=9.5)
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("regulatory") or "", size=9.5)
     _table(
         doc,
         ["Regulatory measure", "Value"],
@@ -589,6 +730,86 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         ],
         [9.0, 7.0],
     )
+    _body(doc, (data.get("narrative") or {}).get("reading", {}).get("coverage") or "", size=9.5)
+
+    # ---- appendix A: findings register -----------------------------------
+    doc.add_page_break()
+    _heading(doc, "Appendix A — Findings Register for the Period")
+    period_findings = data.get("period_findings") or []
+    if period_findings:
+        _body(
+            doc,
+            "Every finding recorded in the period, ordered by severity then by exposure, so the Committee can "
+            "trace any total in sections 1 to 6 back to the individual findings.",
+            size=9,
+            italic=True,
+            color=GREY,
+        )
+        _table(
+            doc,
+            ["Finding", "Branch", "Audit area", "Title", "Severity", "Exposure", "State", "Owner", "Target"],
+            [
+                [
+                    str(f.get("finding_id") or ""),
+                    str(f.get("branch_code") or ""),
+                    str(f.get("audit_area") or "")[:20],
+                    str(f.get("finding_title") or "")[:44],
+                    str(f.get("severity") or "").title(),
+                    f"{float(f.get('exposure_etb') or 0):,.0f}" if float(f.get("exposure_etb") or 0) else "—",
+                    str(f.get("status") or "").title(),
+                    str(f.get("action_owner") or "—")[:18],
+                    str(f.get("target_due_date") or "—"),
+                ]
+                for f in period_findings
+            ],
+            widths=[1.7, 1.4, 2.0, 4.0, 1.4, 1.9, 1.4, 1.9, 1.5],
+            font_size=6.5,
+        )
+    else:
+        _body(doc, "No finding was recorded in this period, so the register appendix is empty.", size=9, italic=True, color=GREY)
+
+    # ---- appendix B: definitions -----------------------------------------
+    _heading(doc, "Appendix B — Severity, Rating and Definition Reference")
+    _table(
+        doc,
+        ["Severity", "What it means", "Reporting response required"],
+        [[band, meaning, response] for band, meaning, response in SEVERITY_EXPLANATION],
+        widths=[1.8, 8.4, 5.8],
+        font_size=7.5,
+    )
+    _table(
+        doc,
+        ["Branch rating", "Basis"],
+        [[band, meaning] for band, meaning in RATING_EXPLANATION],
+        widths=[3.0, 13.0],
+        font_size=8,
+    )
+    _table(
+        doc,
+        ["Term", "Definition used in this pack"],
+        [[term, definition] for term, definition in glossary()],
+        widths=[3.2, 12.8],
+        font_size=7.5,
+    )
+
+    # ---- appendix C: limitations -----------------------------------------
+    _heading(doc, "Appendix C — Data Quality and Limitations")
+    for note in (
+        "Figures are point-in-time as at the generation timestamp on the cover and are not restated after the "
+        "period is locked.",
+        "Exposure is the auditor's quantification of the effect recorded in the finding. It is not a provision, "
+        "a regulatory capital figure or an audited financial amount.",
+        "Branch ratings depend on the completeness of the register; a branch with no engagement in the period "
+        "is shown as Not rated rather than satisfactory.",
+        "Counts of branches audited reflect findings activity, not the full scope of procedures performed.",
+        "Patterns affecting fewer than three branches are withheld so that small groups cannot be re-identified.",
+        "This pack is internal audit work product. It is not a regulatory return and does not substitute for "
+        "the bank's own reporting to the National Bank of Ethiopia.",
+    ):
+        para = doc.add_paragraph(style="List Bullet")
+        run = para.add_run(note)
+        run.font.size = Pt(9)
+
 
     # ---- sign-off --------------------------------------------------------
     doc.add_page_break()
@@ -599,6 +820,15 @@ def render_board_pack_docx(data: dict[str, Any], bank_name: str = "Bank Internal
         "snapshot and its SHA-256 in the immutable audit trail; any later change requires a documented "
         "re-open authorised by the Internal Audit Director or the Chief Internal Audit Officer.",
         size=9.5,
+        color=GREY,
+    )
+    _body(
+        doc,
+        "By signing below, the reviewer confirms that the figures reconcile to the register, that every "
+        "critical and high finding has been discussed with the responsible management, and that the matters "
+        "requiring a Committee decision are those listed in section 1.2.",
+        size=9,
+        italic=True,
         color=GREY,
     )
     _table(

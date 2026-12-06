@@ -53,6 +53,10 @@ workflow for a **30-branch / 3-district pilot**:
 - **Board Audit Committee / NBE pack** — one-click `.docx` pack (heatmap, systemic
   patterns, ageing, NBE summary) computed from the register, with **period locking**
   that freezes the snapshot and its hash in the audit trail.
+- **Reports that explain themselves** — every table in the Board and management
+  reports is followed by deterministic commentary (what it shows, why it moved,
+  what it implies, what is asked), with key messages, an explicit list of decisions
+  requested, and appendices for the finding register, definitions and limitations.
 - **Consolidated audit report** — enterprise, district or branch pack in **.docx**
   and a 10-sheet analyst **.xlsx**: district and branch league tables, four-period
   trend, systemic and recurring patterns, exposure ranking, MAP ageing, NBE summary

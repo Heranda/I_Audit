@@ -3359,6 +3359,17 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const overdueRows = ((pack.follow_up || {}).overdue_items || []).map(t =>
       `<tr><td><code>${escapeHtml(t.ticket_id)}</code></td><td>${escapeHtml(t.branch_code)}</td><td>${escapeHtml(String(t.title || "").slice(0, 50))}</td><td>${escapeHtml(t.owner || "—")}</td><td>${escapeHtml(t.target_date || "—")}</td></tr>`
     ).join("");
+    const pn = pack.narrative || {};
+    const packMessages = (pn.key_messages || []).map((m, i) => `
+      <div class="sec-block" style="margin-bottom:8px;">
+        <div class="sec-title">${i + 1}. ${escapeHtml(m.headline || "")}</div>
+        <div class="sec-body">${escapeHtml(m.body || "")}</div>
+        ${m.ask ? `<div class="reg-note"><b>Implication:</b> <i>${escapeHtml(m.ask)}</i></div>` : ""}
+      </div>`).join("");
+    const packAsks = (pn.asks || []).map(a => `<li>${escapeHtml(a)}</li>`).join("");
+    const packNote = key => (pn.reading || {})[key]
+      ? `<div class="reg-note" style="margin:6px 0 10px;">${escapeHtml(pn.reading[key])}</div>` : "";
+
     $("packBody").innerHTML = `
       <div class="sec-block">
         <div class="sec-title">Executive summary — ${escapeHtml(pack.period_label || "")}</div>
@@ -3369,6 +3380,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         ETB ${Number(prev.exposure_etb || 0).toLocaleString()}.
         ${cur.nbe_related || 0} finding(s) cite NBE directives or approved procedures.</div>
       </div>
+      ${packNote("severity")}
+      ${packMessages ? `<div class="sec-block"><div class="sec-title">Key messages</div>${packMessages}</div>` : ""}
+      ${packAsks ? `<div class="sec-block"><div class="sec-title">What the Committee is asked to note and approve</div><ol style="margin:4px 0 0 18px;font-size:12.5px;line-height:1.55;">${packAsks}</ol></div>` : ""}
       <div class="sec-block">
         <div class="sec-title">Findings by audit area</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Audit area</th><th>Findings</th></tr></thead><tbody>
@@ -3378,11 +3392,13 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <div class="sec-title">Systemic control patterns (≥3 branches)</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Pattern</th><th>Area</th><th>Severity</th><th>Branches</th></tr></thead><tbody>
         ${clusterRows || `<tr><td colspan="4">No cross-branch pattern in this period.</td></tr>`}</tbody></table></div>
+        ${packNote("systemic")}
       </div>
       <div class="sec-block">
         <div class="sec-title">Overdue management action plans</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Ticket</th><th>Branch</th><th>Finding</th><th>Owner</th><th>Target</th></tr></thead><tbody>
         ${overdueRows || `<tr><td colspan="5">No overdue follow-up items.</td></tr>`}</tbody></table></div>
+        ${packNote("ageing")}
       </div>
       <div class="reg-note">Pack reference (SHA-256): <code>${escapeHtml(String(pack.pack_hash || ""))}</code></div>`;
   }
@@ -3806,6 +3822,18 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <td>${escapeHtml(String(t.title || "").slice(0, 46))}</td><td>${escapeHtml(t.owner || "—")}</td>
       <td>${escapeHtml(t.target_date || "—")}</td><td>${t.days}</td></tr>`).join("");
 
+    const narrative = report.narrative || {};
+    const messagesHtml = (narrative.key_messages || []).map((m, i) => `
+      <div class="sec-block" style="margin-bottom:8px;">
+        <div class="sec-title">${i + 1}. ${escapeHtml(m.headline || "")}</div>
+        <div class="sec-body">${escapeHtml(m.body || "")}</div>
+        ${m.ask ? `<div class="reg-note"><b>Implication:</b> <i>${escapeHtml(m.ask)}</i></div>` : ""}
+      </div>`).join("");
+    const asksHtml = (narrative.asks || []).map(a => `<li>${escapeHtml(a)}</li>`).join("");
+    const actionsHtml = (narrative.management_actions || []).map(a => `<li>${escapeHtml(a)}</li>`).join("");
+    const note = key => (narrative.commentary || {})[key]
+      ? `<div class="reg-note" style="margin:6px 0 10px;">${escapeHtml(narrative.commentary[key])}</div>` : "";
+
     $("reportBody").innerHTML = `
       <div class="sec-block">
         <div class="sec-title">Scope — ${escapeHtml(report.scope?.label || "")} · ${escapeHtml(report.period_label || "")}</div>
@@ -3816,37 +3844,46 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           ${(report.systemic_clusters || []).length} systemic pattern(s), ${(report.recurring_patterns || []).length} recurring pattern(s).
         </div>
       </div>
+      ${messagesHtml ? `<div class="sec-block"><div class="sec-title">Key messages</div>${messagesHtml}</div>` : ""}
+      ${asksHtml ? `<div class="sec-block"><div class="sec-title">What the Board Audit Committee is asked to note and approve</div><ol style="margin:4px 0 0 18px;font-size:12.5px;line-height:1.55;">${asksHtml}</ol></div>` : ""}
       <div class="sec-block">
         <div class="sec-title">Consolidated by district</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr>
           <th>District</th><th>Branches</th><th>Audited</th><th>Coverage</th><th>Findings</th><th>C/H</th>
           <th>Exposure</th><th>MAP open/overdue</th><th>Avg score</th></tr></thead><tbody>
           ${districtRows || `<tr><td colspan="9">No district activity.</td></tr>`}</tbody></table></div>
+        ${note("districts")}
       </div>
       <div class="sec-block">
         <div class="sec-title">Consolidated by branch</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr>
           <th>Branch</th><th>Rating</th><th>Score</th><th>Findings</th><th>Exposure</th><th>Overdue</th><th>Next audit</th>
           </tr></thead><tbody>${branchRows || `<tr><td colspan="7">No branches in scope.</td></tr>`}</tbody></table></div>
+        ${note("branches")}
       </div>
       <div class="sec-block">
         <div class="sec-title">Four-period trend</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr>
           <th>Period</th><th>Findings</th><th>C/H</th><th>Exposure</th><th>Open</th><th>Branches</th><th>Avg score</th>
           </tr></thead><tbody>${trendRows}</tbody></table></div>
+        ${note("trend")}
       </div>
       <div class="sec-block">
         <div class="sec-title">Systemic patterns (≥3 branches)</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr>
           <th>Pattern</th><th>Area</th><th>Severity</th><th>Branches</th></tr></thead><tbody>
           ${systemicRows || `<tr><td colspan="4">None in this scope.</td></tr>`}</tbody></table></div>
+        ${note("systemic")}
       </div>
       <div class="sec-block">
         <div class="sec-title">Overdue management actions</div>
         <div class="table-scroll"><table class="reg-tbl"><thead><tr>
           <th>Ticket</th><th>Branch</th><th>Finding</th><th>Owner</th><th>Target</th><th>Days</th></tr></thead><tbody>
           ${overdueRows || `<tr><td colspan="6">No overdue actions.</td></tr>`}</tbody></table></div>
+        ${note("ageing")}
       </div>
+      ${actionsHtml ? `<div class="sec-block"><div class="sec-title">17. Management actions requested</div><ol style="margin:4px 0 0 18px;font-size:12.5px;line-height:1.55;">${actionsHtml}</ol></div>` : ""}
+      ${narrative.commentary?.qaip ? `<div class="sec-block"><div class="sec-title">Quality assurance</div><div class="sec-body">${escapeHtml(narrative.commentary.qaip)}</div></div>` : ""}
       <div class="reg-note">Report hash (SHA-256): <code>${escapeHtml(report.consolidated_hash || "")}</code></div>`;
   }
 

@@ -20,6 +20,12 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .audit_engine import AuditReport
+from .report_narrative import (
+    METHOD_STEPS,
+    RATING_EXPLANATION,
+    SEVERITY_EXPLANATION,
+    glossary,
+)
 from .audit_taxonomy import (
     AREA_BY_NAME,
     AUDIT_AREA_SPECS,
@@ -1240,6 +1246,73 @@ def export_management_report_docx(
     p_ex = doc.add_paragraph(exec_text)
     p_ex.paragraph_format.space_after = Pt(8)
 
+    interpretation = [
+        (
+            f"How to read this report. The summary above is deliberately factual: {total} observation(s), the "
+            f"severity split, the rectification rate and the quantified exposure. What matters is the "
+            f"combination. {len(high_unrect)} High-risk observation(s) remain unrectified out of {high_cnt} "
+            f"raised, and those are the items that can convert into loss, a regulatory finding or a fraud in "
+            "the next cycle if the action plan slips."
+        ),
+        (
+            f"The rectification rate of {rect_pct:.1f}% measures findings closed against evidence, not "
+            "management intent. A finding is only counted as rectified when the corrective action has been "
+            "implemented and verified; an undertaking to act is reported as unrectified. A rate below 75% at "
+            "report date normally means the action plan is under-resourced rather than that the findings were "
+            "unimportant."
+        ),
+        (
+            f"Quantified exposure of ETB {total_exp:,.0f} is the auditor's measure of the effect recorded in "
+            "each finding: the amount at risk, misstated or unaccounted for as at the testing date. It is not a "
+            "provision and it is not an estimate of expected loss; it is the number management must be able to "
+            "explain when the finding is re-tested."
+        ),
+    ]
+    for text in interpretation:
+        para = doc.add_paragraph(text)
+        para.paragraph_format.space_after = Pt(6)
+        for run in para.runs:
+            run.font.size = Pt(9.5)
+
+    h_act = doc.add_paragraph()
+    h_act.paragraph_format.space_before = Pt(8)
+    h_act.paragraph_format.keep_with_next = True
+    r_act = h_act.add_run("1.0 What management is asked to do")
+    r_act.bold = True
+    r_act.font.size = Pt(11.5)
+    r_act.font.color.rgb = NAVY_RGB
+
+    requested_actions: list[str] = []
+    if high_unrect:
+        requested_actions.append(
+            f"Remediate or formally risk-accept the {len(high_unrect)} unrectified High-risk observation(s) "
+            "listed in section 3, with a named owner and a completion date, before the next follow-up review."
+        )
+    if unrect_cnt:
+        requested_actions.append(
+            f"Provide evidence of implementation for the {unrect_cnt} open observation(s); an action is only "
+            "closed when the evidence has been verified by Internal Audit."
+        )
+    if total_exp:
+        requested_actions.append(
+            f"Confirm the recovery, adjustment or write-off position for the ETB {total_exp:,.0f} of quantified "
+            "exposure, so the amount is either recovered or reflected in the books."
+        )
+    if rect_pct < 75.0:
+        requested_actions.append(
+            "Agree a revised, resourced remediation timetable, because the current closure rate will not clear "
+            "the register before the next audit cycle."
+        )
+    requested_actions.append(
+        "Implement the control described in each recommendation at process level (a maker-checker, a "
+        "reconciliation or a system control), so the finding cannot recur through staff turnover."
+    )
+    for index, action in enumerate(requested_actions, start=1):
+        para = doc.add_paragraph(style="List Number")
+        para.paragraph_format.space_after = Pt(3)
+        run = para.add_run(action)
+        run.font.size = Pt(9.5)
+
     # KPI Scorecard Table (2 rows x 4 cols)
     kpi_tbl = doc.add_table(rows=2, cols=4)
     kpi_tbl.style = "Table Grid"
@@ -1400,6 +1473,29 @@ def export_management_report_docx(
         rb.font.color.rgb = NAVY_RGB
         p.add_run(b_txt)
 
+    h_meth = doc.add_paragraph()
+    h_meth.paragraph_format.space_before = Pt(10)
+    h_meth.paragraph_format.keep_with_next = True
+    r_meth = h_meth.add_run("2.1 Basis of preparation, evidence and documentation")
+    r_meth.bold = True
+    r_meth.font.size = Pt(11.5)
+    r_meth.font.color.rgb = NAVY_RGB
+
+    _body_text = (
+        "This report is prepared from the audit file. The explanation below tells the reader what standard each "
+        "statement in the report is held to, so that a reviewer — internal, external or supervisory — can test "
+        "the report against the file rather than against its own expectations."
+    )
+    para = doc.add_paragraph(_body_text)
+    para.paragraph_format.space_after = Pt(6)
+    for run in para.runs:
+        run.font.size = Pt(9.5)
+    for step in METHOD_STEPS:
+        p = doc.add_paragraph(style="List Bullet")
+        p.paragraph_format.space_after = Pt(2)
+        run = p.add_run(step)
+        run.font.size = Pt(9)
+
     doc.add_page_break()
 
     # ------------------------------------------------------------------
@@ -1504,6 +1600,94 @@ def export_management_report_docx(
         _docx_margins(c1, top=160, bottom=80, left=80, right=80)
         name_line = lead_auditor if ci == 0 else "_________________________"
         c1.paragraphs[0].add_run(f"Name: {name_line}\nSignature: ___________________\nDate: _______________________").font.size = Pt(9)
+
+    # ------------------------------------------------------------------
+    # SECTION 4.1: DEFINITIONS, RATING BASIS AND LIMITATIONS
+    # ------------------------------------------------------------------
+    h_def = doc.add_paragraph()
+    h_def.paragraph_format.space_before = Pt(12)
+    h_def.paragraph_format.keep_with_next = True
+    r_def = h_def.add_run("4.1 Definitions, rating basis and limitations")
+    r_def.bold = True
+    r_def.font.size = Pt(11.5)
+    r_def.font.color.rgb = NAVY_RGB
+
+    def_tbl = doc.add_table(rows=1, cols=3)
+    def_tbl.style = "Table Grid"
+    def_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for ci, head in enumerate(["Severity", "What it means", "Response expected from management"]):
+        c = def_tbl.rows[0].cells[ci]
+        _docx_shade(c, NAVY_HEX)
+        _docx_margins(c, top=60, bottom=60, left=70, right=70)
+        run = c.paragraphs[0].add_run(head)
+        run.bold = True
+        run.font.size = Pt(8.5)
+        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    for band, meaning, response in SEVERITY_EXPLANATION:
+        cells = def_tbl.add_row().cells
+        for ci, value in enumerate((band, meaning, response)):
+            _docx_margins(cells[ci], top=55, bottom=55, left=70, right=70)
+            run = cells[ci].paragraphs[0].add_run(str(value))
+            run.font.size = Pt(8)
+
+    rate_tbl = doc.add_table(rows=1, cols=2)
+    rate_tbl.style = "Table Grid"
+    rate_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for ci, head in enumerate(["Overall control rating", "Basis of the rating"]):
+        c = rate_tbl.rows[0].cells[ci]
+        _docx_shade(c, NAVY_HEX)
+        _docx_margins(c, top=60, bottom=60, left=70, right=70)
+        run = c.paragraphs[0].add_run(head)
+        run.bold = True
+        run.font.size = Pt(8.5)
+        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    for band, meaning in RATING_EXPLANATION:
+        cells = rate_tbl.add_row().cells
+        for ci, value in enumerate((band, meaning)):
+            _docx_margins(cells[ci], top=55, bottom=55, left=70, right=70)
+            run = cells[ci].paragraphs[0].add_run(str(value))
+            run.font.size = Pt(8)
+
+    gl_tbl = doc.add_table(rows=1, cols=2)
+    gl_tbl.style = "Table Grid"
+    gl_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for ci, head in enumerate(["Term", "Definition used in this report"]):
+        c = gl_tbl.rows[0].cells[ci]
+        _docx_shade(c, NAVY_HEX)
+        _docx_margins(c, top=60, bottom=60, left=70, right=70)
+        run = c.paragraphs[0].add_run(head)
+        run.bold = True
+        run.font.size = Pt(8.5)
+        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    for term, definition in glossary():
+        cells = gl_tbl.add_row().cells
+        for ci, value in enumerate((term, definition)):
+            _docx_margins(cells[ci], top=55, bottom=55, left=70, right=70)
+            run = cells[ci].paragraphs[0].add_run(str(value))
+            run.font.size = Pt(8)
+
+    lim_head = doc.add_paragraph()
+    lim_head.paragraph_format.space_before = Pt(10)
+    lim_head.paragraph_format.keep_with_next = True
+    r_lim = lim_head.add_run("Limitations of this report")
+    r_lim.bold = True
+    r_lim.font.size = Pt(10)
+    r_lim.font.color.rgb = NAVY_RGB
+    for note in (
+        "The report reflects the position at the testing date; controls can deteriorate after the audit and "
+        "this report does not provide continuing assurance beyond that date.",
+        "Testing is risk-based and sample-based. The absence of a finding in an area is not a statement that "
+        "no error exists there.",
+        "Quantified exposure is the auditor's measurement of the effect recorded in the finding, not a "
+        "provision or an estimate of expected loss.",
+        "This report is internal audit work product prepared for the Audit Committee and executive management. "
+        "It is not a regulatory return and does not substitute for the bank's own reporting to the National "
+        "Bank of Ethiopia.",
+    ):
+        p = doc.add_paragraph(style="List Bullet")
+        p.paragraph_format.space_after = Pt(2)
+        run = p.add_run(note)
+        run.font.size = Pt(8.5)
 
     # ------------------------------------------------------------------
     # SECTION 5: SUPPORTING ANNEXURES (POPULATED ANNEXES ONLY)

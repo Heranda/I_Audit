@@ -29,13 +29,15 @@ data, not code.
 | Roles | 16 | **22** (adds Audit Manager, QA Reviewer, Branch Manager, District Business Director, CEO/Top Management, Board Audit Committee) |
 | Evidence files | references only | **immutable encrypted object store** (Supabase Storage) with SHA-256, custody log, second-person verification, sealed on lock |
 | Board / NBE reporting | none | **Board Audit Committee pack (.docx)** with heatmap, systemic patterns, ageing, NBE summary — and **period locking** |
+| Report explanation | tables only | **deterministic narrative layer**: every table carries what it shows, why it moved, what it implies and what is asked of the reader, plus appendices (register, definitions, basis of preparation, limitations, document control) |
 | Consolidated reporting | per-branch documents only | **one consolidated pack** (enterprise / district / branch) in **.docx and a 10-sheet analyst .xlsx**: league tables, four-period trend, recurrence, ageing, evidence custody, QAIP |
 | Quality assurance (QAIP) | none | **10 quality metrics** computed from the register + **all 52 IIA 2024 Standards mapped** with evidence and support level |
 | Management / Board sign-in | Telegram only | **email + password + TOTP 2FA** web identities with server-side sessions, lockout and audit trail |
 
 Test coverage: `tests/test_enterprise_governance.py` (19 tests),
-`tests/test_evidence_and_board_pack.py` (8 tests) and
-`tests/test_identity_and_consolidated.py` (10 tests) — scope isolation,
+`tests/test_evidence_and_board_pack.py` (8 tests),
+`tests/test_identity_and_consolidated.py` (10 tests) and
+`tests/test_report_narrative.py` (7 tests) — scope isolation,
 maker-checker, lock immutability, tamper detection, SoD on remediation, durability
 across restarts, HTTP API authorisation, the redaction round-trip, password/TOTP
 correctness (RFC 6238 vector, replay, lockout, idle expiry), QAIP arithmetic and
@@ -299,6 +301,32 @@ generated in memory, carry a content hash, and are written to the audit log
 Scope is enforced twice: the endpoint permission (`export_consolidated`) and the
 row-level scope. A district auditor can produce their district pack and cannot
 open another district; a branch auditor sees their branch only.
+
+---
+
+## 8f. The narrative layer (how the reports explain themselves)
+
+`src/report_narrative.py` turns the register into prose. Every sentence is generated
+from the same data as the table it explains, so a report can never contradict its
+own figures, and a locked period re-renders identically.
+
+What the reports now contain, beyond the tables:
+
+| Element | What it does |
+|---|---|
+| *How to read this report* | tells each audience which sections matter to them and in what order |
+| *Basis of preparation and methodology* | the eight rules the numbers obey — the finding lifecycle and segregation of duties, the hash chain and evidence sealing, how exposure is defined, the rating formula and its weights, period attribution, follow-up closure, and period locking |
+| *Key messages* | three to five data-derived messages, each with the figure that justifies it and the implication for the reader |
+| *What the Committee is asked to note and approve* | the explicit decisions, not an implicit request to "note the report" |
+| *Section commentary* | a paragraph after each table: what concentrates where, what the movement means, what happens if nothing changes |
+| *Management actions requested* | the numbered action list generated from overdue items, unverified evidence, critical findings and coverage gaps |
+| *Appendix — findings register* | every finding in the period, ordered by severity then exposure, so any total can be traced to a row |
+| *Appendix — definitions* | severity bands with the response each one requires, rating bands with their score ranges, ageing bands with the escalation they trigger, and a glossary |
+| *Appendix — data quality and limitations* | what the figures are not, and where the reader should not rely on them |
+| *Document control* | reference, scope, distribution, classification, version and lock status |
+
+The narrative is deliberately template-driven rather than model-written: an
+auditor can sign it, and a supervisor can re-perform it.
 
 ---
 

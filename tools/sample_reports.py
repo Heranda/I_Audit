@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.audit_engine import AuditReport  # noqa: E402
 from src.audit_repository import Actor, AuditRepository  # noqa: E402
 from src.embeddings import EmbeddingClient  # noqa: E402
 from src.security import (  # noqa: E402
@@ -25,6 +26,7 @@ from src.security import (  # noqa: E402
     ROLE_BY_CODE,
     ChunkEncryptor,
 )
+from src.report_builder import export_management_report_docx  # noqa: E402
 from src.vector_store import KnowledgeBaseStore  # noqa: E402
 
 AREAS = (
@@ -167,6 +169,44 @@ def seed(repo: AuditRepository) -> None:
                         pass
 
 
+
+
+def _management_reports(repo: AuditRepository, director: Actor) -> list[AuditReport]:
+    """Turn the strongest findings of the period into management-report objects."""
+    findings = repo.list_findings(director)
+    ranked = sorted(
+        findings,
+        key=lambda f: ({"critical": 0, "high": 1, "medium": 2, "low": 3}.get(str(f.get("severity")), 4),
+                       -float(f.get("exposure_etb") or 0)),
+    )[:6]
+    reports: list[AuditReport] = []
+    for finding in ranked:
+        reports.append(
+            AuditReport(
+                condition=str(finding.get("condition") or finding.get("finding_title") or ""),
+                criteria=str(finding.get("criteria") or ""),
+                root_cause=str(finding.get("cause") or finding.get("root_cause") or ""),
+                risk_type="Operational",
+                risk_severity=str(finding.get("severity") or "medium").title(),
+                control_gap="Operating effectiveness of the control",
+                potential_impact=str(finding.get("recommendation") or ""),
+                recommendation=str(finding.get("recommendation") or ""),
+                verification_evidence="Signed monthly checklist and reconciliation reviewed by Internal Audit.",
+                retrieved_chunks=[],
+                annex_title="",
+                annex_columns=[],
+                annex_rows=[],
+                audit_area=str(finding.get("audit_area") or ""),
+                finding_title=str(finding.get("finding_title") or ""),
+                exposure_etb=float(finding.get("exposure_etb") or 0),
+                action_owner=str(finding.get("action_owner") or "Branch Manager"),
+                target_due_date=str(finding.get("target_due_date") or ""),
+                follow_up_status="Rectified" if str(finding.get("follow_up_status")).lower() in {"rectified", "closed"} else "Unrectified",
+                mgmt_response="Accepted; corrective action assigned with a dated owner.",
+            )
+        )
+    return reports
+
 def main(argv: list[str]) -> int:
     out_dir = Path(argv[1]) if len(argv) > 1 else Path("samples")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -179,10 +219,23 @@ def main(argv: list[str]) -> int:
         docx_bytes, _, docx_name = repo.render_consolidated(director, "2026-Q4", fmt="docx")
         xlsx_bytes, _, xlsx_name = repo.render_consolidated(director, "2026-Q4", fmt="xlsx")
         qaip_bytes, _ = repo.render_qaip(director, "2026-Q4")
+        board_bytes, _board = repo.render_board_pack(director, "2026-Q4")
+        management_bytes, management_name = export_management_report_docx(
+            _management_reports(repo, director),
+            auditor_label="Sample Lead Auditor",
+            metadata={
+                "bank_name": "Bank Internal Audit Department",
+                "entity_name": "30-Branch Pilot (ADE · ADW · ADM)",
+                "audit_period": "Q4 2026",
+                "report_ref": "IA-CONS-2026-Q4",
+            },
+        )
 
         (out_dir / f"SAMPLE_{docx_name}").write_bytes(docx_bytes)
         (out_dir / f"SAMPLE_{xlsx_name}").write_bytes(xlsx_bytes)
         (out_dir / "SAMPLE_QAIP_Report_2026-Q4.docx").write_bytes(qaip_bytes)
+        (out_dir / "SAMPLE_Board_Audit_Committee_Report_2026-Q4.docx").write_bytes(board_bytes)
+        (out_dir / f"SAMPLE_{management_name}").write_bytes(management_bytes)
 
         print(
             f"findings={data['kpis']['findings_period']} branches={len(data['branches'])} "
@@ -193,6 +246,8 @@ def main(argv: list[str]) -> int:
         for name in (docx_name, xlsx_name):
             print("wrote", out_dir / f"SAMPLE_{name}")
         print("wrote", out_dir / "SAMPLE_QAIP_Report_2026-Q4.docx")
+        print("wrote", out_dir / "SAMPLE_Board_Audit_Committee_Report_2026-Q4.docx")
+        print("wrote", out_dir / f"SAMPLE_{management_name}")
     return 0
 
 
