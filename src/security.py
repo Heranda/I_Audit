@@ -35,6 +35,9 @@ PERMISSION_KEYS: tuple[tuple[str, str], ...] = (
     ("view_all_logs", "View Department-Wide Audit Logs"),
     ("upload_kb", "Upload / Delete Confidential KB Docs"),
     ("manage_users", "Manage Users, Roles & Permissions"),
+    ("export_consolidated", "Export Consolidated Audit Report (.docx / .xlsx)"),
+    ("view_qaip", "View QAIP Metrics & IIA Standards Conformance"),
+    ("manage_web_identity", "Manage Web Identities (Password + TOTP 2FA)"),
 )
 
 _BASE_AUDITOR_PERMS: dict[str, bool] = {
@@ -57,6 +60,9 @@ _BASE_AUDITOR_PERMS: dict[str, bool] = {
     "view_all_logs": False,
     "upload_kb": False,
     "manage_users": False,
+    "export_consolidated": True,
+    "view_qaip": False,
+    "manage_web_identity": False,
 }
 
 _SUPERVISOR_PERMS: dict[str, bool] = {
@@ -66,6 +72,8 @@ _SUPERVISOR_PERMS: dict[str, bool] = {
     "manage_maps": True,
     "verify_remediation": True,
     "view_all_logs": True,
+    "export_consolidated": True,
+    "view_qaip": True,
 }
 
 _MANAGER_PERMS: dict[str, bool] = {
@@ -82,6 +90,8 @@ _QA_PERMS: dict[str, bool] = {
     "review_findings": True,
     "view_all_branches": True,
     "view_all_logs": True,
+    "export_consolidated": True,
+    "view_qaip": True,
 }
 
 _READONLY_ALL_PERMS: dict[str, bool] = {
@@ -92,6 +102,8 @@ _READONLY_ALL_PERMS: dict[str, bool] = {
     "export_working_paper": False,
     "export_master_xlsx": False,
     "view_all_branches": True,
+    "export_consolidated": True,
+    "view_qaip": True,
 }
 
 _MAP_OWNER_PERMS: dict[str, bool] = {

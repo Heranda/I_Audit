@@ -25,6 +25,7 @@ from .audit_repository import (
     scope_of,
 )
 from .org_directory import pilot_summary
+from .web_identity import SESSION_COOKIE, IdentityError, IdentityService
 
 _MAX_BODY = 2 * 1024 * 1024  # 2 MB is plenty for a finding + annex rows
 _MAX_EVIDENCE_BODY = 9 * 1024 * 1024  # base64 of a 6 MB evidence object + envelope
@@ -43,6 +44,7 @@ class _EnterpriseBase(tornado.web.RequestHandler):
         bot: Any = None,
         audit_repo: AuditRepository | None = None,
         authorize: Callable[..., Any] | None = None,
+        identity: Any = None,
     ) -> None:
         self.settings_obj = settings
         self.store = store
@@ -52,6 +54,7 @@ class _EnterpriseBase(tornado.web.RequestHandler):
         self.bot = bot
         self.repo = audit_repo
         self._authorize = authorize
+        self.identity = identity
 
     def set_default_headers(self) -> None:
         self.set_header("Content-Type", "application/json; charset=utf-8")
@@ -64,7 +67,9 @@ class _EnterpriseBase(tornado.web.RequestHandler):
             self.set_status(HTTPStatus.SERVICE_UNAVAILABLE)
             self.finish(json.dumps({"ok": False, "error": "Enterprise register is not initialised."}))
             return None
-        return self._authorize(self, self.settings_obj, self.access, action, store=self.store)
+        return self._authorize(
+            self, self.settings_obj, self.access, action, store=self.store, identity=self.identity
+        )
 
     def _actor(self, action: str):
         identity = self._identity(action)
@@ -514,6 +519,301 @@ class BoardPackApiHandler(_EnterpriseBase):
         except Exception as exc:  # noqa: BLE001
             self._fail(exc)
 
+
+class QaipApiHandler(_EnterpriseBase):
+    """GET /api/qaip — quality metrics and IIA Standards conformance."""
+
+    async def get(self) -> None:
+        actor = self._actor("qaip.read")
+        if actor is None:
+            return
+        try:
+            period = self.get_argument("period", "")
+            if self.get_argument("format", "json") == "docx":
+                blob, data = self.repo.render_qaip(actor, period)
+                filename = f"QAIP_Report_{data.get('period', 'period')}.docx"
+                self.set_header(
+                    "Content-Type",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.set_header("X-Docx-SHA256", str(data.get("docx_sha256") or ""))
+                self.finish(blob)
+                return
+            self._send({"qaip": self.repo.qaip(actor, period)})
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+
+class ConsolidatedApiHandler(_EnterpriseBase):
+    """GET /api/consolidated — enterprise / district / branch consolidated report."""
+
+    async def get(self) -> None:
+        actor = self._actor("report.consolidated")
+        if actor is None:
+            return
+        try:
+            period = self.get_argument("period", "")
+            mode = self.get_argument("scope", "enterprise")
+            target = self.get_argument("target", "")
+            fmt = self.get_argument("format", "json").lower()
+            if fmt in {"docx", "xlsx"}:
+                blob, data, filename = self.repo.render_consolidated(actor, period, mode, target, fmt)
+                self.set_header(
+                    "Content-Type",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    if fmt == "docx"
+                    else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.set_header("X-Report-SHA256", str(data.get("consolidated_hash") or ""))
+                self.finish(blob)
+                return
+            self._send({"report": self.repo.consolidated_report(actor, period, mode, target)})
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+
+class IdentityApiHandler(_EnterpriseBase):
+    """GET/POST /api/auth — web identities, TOTP enrolment and sessions."""
+
+    _HITS: dict[str, list[float]] = {}
+    _WINDOW = 300.0
+    _LIMIT = 20
+
+    def set_default_headers(self) -> None:
+        super().set_default_headers()
+        self.set_header("X-Frame-Options", "SAMEORIGIN")
+
+    # -- helpers ------------------------------------------------------------
+    def _service(self) -> IdentityService | None:
+        if self.identity is None:
+            raise IdentityError(
+                "Web identity is not configured on this deployment.", code="identity_disabled", status=503
+            )
+        return self.identity
+
+    def _cookie_token(self) -> str:
+        return str(self.get_cookie(SESSION_COOKIE) or "")
+
+    def _client_ip(self) -> str:
+        forwarded = str(self.request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return forwarded or str(self.request.remote_ip or "")
+
+    def _rate_limited(self) -> bool:
+        import time
+
+        key = self._client_ip()
+        now = time.time()
+        hits = [t for t in self._HITS.get(key, []) if now - t < self._WINDOW]
+        self._HITS[key] = hits
+        return len(hits) >= self._LIMIT
+
+    def _note_attempt(self) -> None:
+        import time
+
+        self._HITS.setdefault(self._client_ip(), []).append(time.time())
+
+    def _set_session_cookie(self, token: str) -> None:
+        secure = "https" in str(self.request.protocol) or "https" in str(
+            self.request.headers.get("X-Forwarded-Proto", "")
+        )
+        self.set_cookie(
+            SESSION_COOKIE,
+            token,
+            expires_days=getattr(self.identity, "session_hours", 12) / 24.0,
+            httponly=True,
+            secure=secure,
+            samesite="Lax",
+            path="/",
+        )
+
+    def _clear_cookie(self) -> None:
+        self.clear_cookie(SESSION_COOKIE, path="/")
+
+    def _require_identity_permission(self, actor, permission: str) -> None:
+        if not actor.can(permission):
+            raise AuditAccessError("Your role is not permitted to manage web identities.")
+
+    def _require_admin_channel(self) -> None:
+        if self._authorize is None:
+            return
+        self._admin_actor()
+
+    def _admin_actor(self):
+        ident = self._authorize(
+            self, self.settings_obj, self.access, "web_identity.admin", store=self.store, identity=self.identity
+        )
+        if ident is None:
+            return None
+        from .audit_repository import actor_from_identity
+
+        return actor_from_identity(ident)
+
+    # -- routing ------------------------------------------------------------
+    async def get(self) -> None:
+        try:
+            service = self._service()
+            if self.get_argument("me", "") in {"1", "true", "yes"}:
+                ident = None
+                if self._authorize is not None:
+                    ident = self._authorize(
+                        self, self.settings_obj, self.access, "auth.me", store=self.store, identity=self.identity
+                    )
+                if ident is None:
+                    self.set_status(HTTPStatus.UNAUTHORIZED)
+                    self.finish(json.dumps({"ok": False, "error": "Not signed in.", "code": "unauthenticated"}))
+                    return
+                self._send({"identity": ident, "web_users": service.list_users() if ident.get("is_admin") else []})
+                return
+
+            if self.get_argument("users", "") in {"1", "true", "yes"}:
+                actor = self._actor("web_identity.users")
+                if actor is None:
+                    return
+                self._require_identity_permission(actor, "manage_web_identity")
+                self._send(
+                    {"users": service.list_users(), "sessions": service.list_sessions(), "totp_required_policy": True}
+                )
+                return
+
+            if self.get_argument("enrol", ""):
+                actor = self._actor("web_identity.enrol")
+                if actor is None:
+                    return
+                self._require_identity_permission(actor, "manage_web_identity")
+                self._send({"enrolment": service.begin_enrolment(self.get_argument("enrol", ""))})
+                return
+
+            raise AuditError("Unknown identity query.")
+        except IdentityError as exc:
+            self.set_status(exc.status)
+            self.finish(json.dumps({"ok": False, "error": str(exc), "code": exc.code}))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    async def post(self) -> None:
+        try:
+            service = self._service()
+            body = self._body()
+            action = str(body.get("action") or "login").lower()
+
+            if action == "login":
+                if self._rate_limited():
+                    self.set_status(HTTPStatus.TOO_MANY_REQUESTS)
+                    self.finish(
+                        json.dumps(
+                            {"ok": False, "error": "Too many attempts. Wait a few minutes and try again.", "code": "rate_limited"}
+                        )
+                    )
+                    return
+                self._note_attempt()
+                result = service.authenticate(
+                    str(body.get("email") or ""), str(body.get("password") or ""), ip=self._client_ip()
+                )
+                if result.get("status") == "ok":
+                    self._set_session_cookie(str(result["token"]))
+                    result.pop("token", None)
+                self._send(result)
+                return
+
+            if action == "totp":
+                if self._rate_limited():
+                    self.set_status(HTTPStatus.TOO_MANY_REQUESTS)
+                    self.finish(json.dumps({"ok": False, "error": "Too many attempts. Try again shortly.", "code": "rate_limited"}))
+                    return
+                self._note_attempt()
+                result = service.complete_totp(
+                    str(body.get("challenge") or ""), str(body.get("code") or ""), ip=self._client_ip()
+                )
+                if result.get("status") == "ok":
+                    self._set_session_cookie(str(result["token"]))
+                    result.pop("token", None)
+                self._send(result)
+                return
+
+            if action == "logout":
+                token = self._cookie_token()
+                if token:
+                    service.revoke_session(token, reason="logout")
+                self._clear_cookie()
+                self._send({"signed_out": True})
+                return
+
+            if action == "change_password":
+                ident = self._authorize(
+                    self, self.settings_obj, self.access, "auth.password", store=self.store, identity=self.identity
+                ) if self._authorize else None
+                web_user_id = str((ident or {}).get("web_user_id") or "")
+                if not web_user_id:
+                    raise IdentityError("Sign in with your web account to change its password.", code="no_web_identity", status=403)
+                service.change_password(
+                    web_user_id, str(body.get("current_password") or ""), str(body.get("new_password") or "")
+                )
+                self._clear_cookie()
+                self._send({"changed": True, "signed_out": True})
+                return
+
+            # ---- administration (manage_web_identity) ----------------------
+            actor = self._actor("web_identity.write")
+            if actor is None:
+                return
+            self._require_identity_permission(actor, "manage_web_identity")
+            label = f"{actor.username} ({actor.role})"
+
+            if action == "create_user":
+                created = service.create_user(
+                    label,
+                    str(body.get("email") or ""),
+                    str(body.get("full_name") or ""),
+                    str(body.get("role") or "auditor"),
+                    districts=list(body.get("districts") or []),
+                    branches=list(body.get("branches") or []),
+                    password=str(body.get("password") or "") or None,
+                    unit=str(body.get("unit") or ""),
+                )
+                self._send({"user": created}, status=201)
+                return
+            if action == "update_user":
+                patch = body.get("patch") if isinstance(body.get("patch"), dict) else body
+                self._send({"user": service.update_user(label, str(body.get("user_id") or ""), patch)})
+                return
+            if action == "disable_user":
+                self._send({"user": service.delete_user(label, str(body.get("user_id") or ""))})
+                return
+            if action == "reset_password":
+                self._send({"user": service.reset_password(label, str(body.get("user_id") or ""))})
+                return
+            if action == "unlock":
+                self._send({"user": service.unlock(label, str(body.get("user_id") or ""))})
+                return
+            if action == "enrol_begin":
+                self._send({"enrolment": service.begin_enrolment(str(body.get("user_id") or ""))})
+                return
+            if action == "enrol_confirm":
+                self._send(
+                    {
+                        "enrolment": service.confirm_enrolment(
+                            str(body.get("user_id") or ""), str(body.get("code") or "")
+                        )
+                    }
+                )
+                return
+            if action == "disable_totp":
+                self._send({"user": service.disable_totp(label, str(body.get("user_id") or ""))})
+                return
+            if action == "revoke_sessions":
+                count = service.revoke_all(str(body.get("user_id") or ""), label)
+                self._send({"revoked": count})
+                return
+            raise AuditError(f"Unknown identity action '{action}'.")
+        except IdentityError as exc:
+            self.set_status(exc.status)
+            self.finish(json.dumps({"ok": False, "error": str(exc), "code": exc.code}))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+
 def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
     """Route table fragments merged into the main Tornado application."""
     return [
@@ -526,5 +826,8 @@ def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
         (r"/api/lineage/?", LineageApiHandler, deps),
         (r"/api/evidence/?", EvidenceApiHandler, deps),
         (r"/api/board-pack/?", BoardPackApiHandler, deps),
+        (r"/api/qaip/?", QaipApiHandler, deps),
+        (r"/api/consolidated/?", ConsolidatedApiHandler, deps),
+        (r"/api/auth/?", IdentityApiHandler, deps),
         (r"/api/seed-demo/?", SeedDemoApiHandler, deps),
     ]

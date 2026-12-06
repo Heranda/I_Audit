@@ -53,6 +53,13 @@ workflow for a **30-branch / 3-district pilot**:
 - **Board Audit Committee / NBE pack** — one-click `.docx` pack (heatmap, systemic
   patterns, ageing, NBE summary) computed from the register, with **period locking**
   that freezes the snapshot and its hash in the audit trail.
+- **Consolidated audit report** — enterprise, district or branch pack in **.docx**
+  and a 10-sheet analyst **.xlsx**: district and branch league tables, four-period
+  trend, systemic and recurring patterns, exposure ranking, MAP ageing, NBE summary
+  and evidence custody, plus **QAIP metrics and all 52 IIA 2024 Standards** mapped.
+- **Web sign-in for management and the Board** — email + password (scrypt) with
+  **TOTP 2FA**, recovery codes, server-side sessions, lockout and a full audit trail,
+  alongside the Telegram channel for auditors.
 
 Full details: [`docs/ENTERPRISE_GOVERNANCE.md`](docs/ENTERPRISE_GOVERNANCE.md).
 New Telegram commands: `/queue`, `/tickets`, `/branches`, `/engage ADE-002 2026-12`.

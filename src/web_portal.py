@@ -34,7 +34,14 @@ from .security import (
     sanitize_pdf_filename,
     verify_telegram_init_data,
 )
+from .audit_records import RecordStore
 from .vector_store import KnowledgeBaseStore
+from .web_identity import SESSION_COOKIE, IdentityService
+
+
+#: Populated by :func:`build_web_handlers` so every handler can recognise a web
+#: session cookie without threading the service through each call site.
+_IDENTITY: dict[str, Any] = {"service": None}
 
 
 def _check_passcode(handler: tornado.web.RequestHandler, expected_passcode: str) -> bool:
@@ -61,9 +68,36 @@ def _authorize_portal(
     require_admin: bool = False,
     require_uploader: bool = False,
     store: KnowledgeBaseStore | None = None,
+    identity: Any = None,
 ) -> dict[str, Any] | None:
-    """Authenticate either via signed Telegram Mini App initData OR Admin Upload Passcode."""
+    """Authenticate via Telegram initData, a signed web session cookie, or the Admin Passcode."""
     init_data = handler.request.headers.get("X-Telegram-Init-Data", "").strip()
+
+    service = identity or _IDENTITY.get("service")
+    if not init_data and service is not None:
+        token = ""
+        try:
+            token = str(handler.get_cookie(SESSION_COOKIE) or "")
+        except Exception:
+            token = ""
+        if token:
+            web_identity = service.resolve_session(token)
+            if web_identity is not None:
+                if require_admin and not web_identity.get("is_admin"):
+                    handler.set_status(HTTPStatus.FORBIDDEN)
+                    handler.finish(json.dumps({"error": "This action needs an administrator role."}))
+                    return None
+                if require_uploader and not web_identity.get("can_upload"):
+                    handler.set_status(HTTPStatus.FORBIDDEN)
+                    handler.finish(json.dumps({"error": "Your web identity cannot upload knowledge-base documents."}))
+                    return None
+                return web_identity
+            if not handler.request.headers.get("X-Admin-Passcode", "").strip():
+                handler.set_status(HTTPStatus.UNAUTHORIZED)
+                handler.finish(
+                    json.dumps({"error": "Your session expired. Sign in again.", "code": "session_expired"})
+                )
+                return None
     if init_data:
         tg_user = verify_telegram_init_data(init_data, settings.telegram_bot_token)
         if tg_user is None:
@@ -1288,6 +1322,17 @@ def build_web_handlers(
 ) -> list[tuple[str, Any, dict[str, Any]] | tuple[str, Any]]:
     from .enterprise_api import build_enterprise_handlers
 
+    # Web identities (email + password + TOTP) share the register's record store.
+    try:
+        identity_service = IdentityService(
+            getattr(audit_repo, "store", None) or RecordStore(store, logger=logger),
+            logger=logger,
+        )
+    except Exception as exc:  # pragma: no cover - identity must never block startup
+        logger.warning("web identity service unavailable: %s", exc)
+        identity_service = None
+    _IDENTITY["service"] = identity_service
+
     deps = {
         "settings": settings,
         "store": store,
@@ -1298,7 +1343,12 @@ def build_web_handlers(
     }
     # Enterprise handlers additionally need the register and the authorizer; the
     # legacy handlers keep their original keyword-only signatures.
-    enterprise_deps = {**deps, "audit_repo": audit_repo, "authorize": _authorize_portal}
+    enterprise_deps = {
+        **deps,
+        "audit_repo": audit_repo,
+        "authorize": _authorize_portal,
+        "identity": identity_service,
+    }
     routes: list[tuple[Any, ...]] = [
         (r"/", HealthHandler),
         (r"/health/?", HealthHandler),

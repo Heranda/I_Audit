@@ -463,6 +463,31 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     .st-approved { background: var(--emerald-bg); color: var(--emerald-text); }
     .st-locked { background: var(--navy); color: #fff; }
     .st-open { background: var(--amber-bg); color: var(--amber-text); }
+
+    /* ---- web identity sign-in ---- */
+    .login-overlay {
+      position: fixed; inset: 0; z-index: 900;
+      background: radial-gradient(circle at 30% 20%, #12294a 0%, #081426 60%, #050b16 100%);
+      display: flex; align-items: center; justify-content: center; padding: 18px;
+    }
+    .login-card {
+      width: min(420px, 100%); background: var(--surface);
+      border: 1px solid var(--border); border-radius: 18px; padding: 22px 20px 18px;
+      box-shadow: 0 24px 60px rgba(4, 12, 26, 0.55);
+    }
+    .login-brand { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
+    .login-title { font-size: 22px; font-weight: 800; color: var(--navy); margin: 4px 0 12px; }
+    .login-steps { font-size: 12px; color: var(--hint); margin-bottom: 12px; line-height: 1.5; }
+    .login-label { display: block; font-size: 11.5px; font-weight: 700; color: var(--hint); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .06em; }
+    .login-card input { width: 100%; box-sizing: border-box; }
+    .login-btn { width: 100%; margin-top: 14px; }
+    .login-hint { font-size: 12.5px; color: var(--hint); margin-bottom: 6px; }
+    .login-link { background: none; border: none; color: var(--navy); font-size: 12px; text-decoration: underline; cursor: pointer; padding: 6px 0; }
+    .login-msg { font-size: 12.5px; min-height: 18px; margin-top: 10px; color: var(--crimson, #b3261e); }
+    .login-msg.ok { color: var(--emerald-text, #1b7a3f); }
+    .login-foot { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 10px; font-size: 11.5px; color: var(--hint); display: flex; flex-direction: column; gap: 2px; }
+    .totp-secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: var(--navy); color: #fff; padding: 8px 10px; border-radius: 8px; letter-spacing: .12em; word-break: break-all; }
+    .rec-code-list { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.7; columns: 2; }
     .st-active { background: var(--surface); color: var(--hint); border: 1px solid var(--border); }
     .st-verified { background: var(--emerald-bg); color: var(--emerald-text); }
     .st-sealed { background: var(--navy); color: #fff; }
@@ -711,6 +736,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <span class="nav-lbl">Follow-Up &amp; MAP</span>
         <span id="ticketBadge" class="nav-badge">0</span>
       </button>
+      <button class="nav-btn" data-tab="reports" type="button">
+        <span class="nav-ico">📑</span>
+        <span class="nav-lbl">Consolidated Reports</span>
+      </button>
       <button class="nav-btn" data-tab="boardpack" type="button">
         <span class="nav-ico">📊</span>
         <span class="nav-lbl">Board Pack</span>
@@ -755,6 +784,44 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
     <main class="content">
       <!-- Desktop browser passcode fallback (hidden automatically inside Telegram Mini App) -->
+
+  <!-- WEB IDENTITY SIGN-IN (management / Board users who do not use Telegram) -->
+  <div id="loginOverlay" class="login-overlay hidden">
+    <div class="login-card">
+      <div class="login-brand">🏦 Bank Internal Audit</div>
+      <div class="login-title">Sign in</div>
+      <div class="login-steps" id="loginSteps">Loading sign-in…</div>
+
+      <div id="loginStepPassword">
+        <label class="login-label" for="loginEmail">Work email</label>
+        <input id="loginEmail" type="email" autocomplete="username" placeholder="name@bank.example" />
+        <label class="login-label" for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Your password" />
+        <button id="btnLoginNext" class="gold login-btn" type="button">Continue</button>
+      </div>
+
+      <div id="loginStepTotp" class="hidden">
+        <div class="login-hint">Enter the 6-digit code from your authenticator app.</div>
+        <input id="loginTotp" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" placeholder="123456" />
+        <button id="btnLoginTotp" class="gold login-btn" type="button">Verify &amp; sign in</button>
+        <button id="btnUseRecovery" class="login-link" type="button">Use a recovery code instead</button>
+      </div>
+
+      <div id="loginStepRecovery" class="hidden">
+        <div class="login-hint">Enter one of the 8 single-use emergency codes you saved at enrolment.</div>
+        <input id="loginRecovery" type="text" placeholder="ABCDE-FGHIJ" />
+        <button id="btnLoginRecovery" class="gold login-btn" type="button">Verify &amp; sign in</button>
+      </div>
+
+      <div id="loginMsg" class="login-msg"></div>
+
+      <div class="login-foot">
+        <span>Auditor on Telegram? Open @biauditbot → 🏦 Internal Audit.</span>
+        <button id="btnShowPasscode" class="login-link" type="button">Use the admin passcode instead</button>
+      </div>
+    </div>
+  </div>
+
       <div id="passcodeCard" class="card card-accent hidden">
         <div class="card-title">🔐 Confidential Portal Unlock</div>
         <div class="row" style="margin-top:8px;">
@@ -881,6 +948,47 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       <!-- PANE 4: ACTIVITY & PERSISTENT LOGS -->
 
 
+
+      <!-- PANE: CONSOLIDATED REPORTS, QAIP & IIA CONFORMANCE -->
+      <section id="pane-reports" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">📑 Consolidated Audit Reports</div>
+            <button id="btnRefreshReports" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            One consolidated pack covering the enterprise, a district or a single branch: KPIs against the prior
+            period, district and branch league tables, heatmap, four-period trend, systemic and recurring patterns,
+            exposures, MAP ageing, NBE summary, evidence custody, QAIP metrics and the IIA Standards conformance map.
+            Every figure is computed from the register.
+          </div>
+          <div class="reg-toolbar">
+            <input id="reportPeriod" type="text" placeholder="Period (e.g. 2026-Q4)" />
+            <select id="reportScope">
+              <option value="enterprise">Scope — Enterprise (all branches in my scope)</option>
+              <option value="district">Scope — One district</option>
+              <option value="branch">Scope — One branch</option>
+            </select>
+            <select id="reportDistrict" class="hidden"></select>
+            <select id="reportBranch" class="hidden"></select>
+            <button id="btnReportPreview" class="sm ghost" type="button">🔍 Preview</button>
+            <button id="btnReportDocx" class="sm gold" type="button">⬇ Consolidated .docx</button>
+            <button id="btnReportXlsx" class="sm emerald" type="button">⬇ Analyst .xlsx</button>
+            <button id="btnQaipDocx" class="sm ghost" type="button">⬇ QAIP report .docx</button>
+          </div>
+          <div id="reportStatus" class="status-toast hidden"></div>
+          <div id="reportKpis" class="kpi-grid"></div>
+          <div id="reportBody" class="muted">Choose a period and preview the consolidated position.</div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">✅ QAIP Metrics &amp; IIA Standards Conformance</div>
+            <span id="qaipBadge" class="chip info">—</span>
+          </div>
+          <div id="qaipArea" class="muted">Loading quality metrics…</div>
+        </div>
+      </section>
       <!-- PANE: BOARD AUDIT COMMITTEE / NBE PACK -->
       <section id="pane-boardpack" class="hidden">
         <div class="card card-accent">
@@ -1195,6 +1303,35 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           <div id="usersArea" class="muted">Loading authorized users...</div>
         </div>
 
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">🔑 Web Identities (Email + Password + TOTP 2FA)</div>
+            <div class="row" style="gap:6px;">
+              <button id="btnWebUsers" class="sm ghost" type="button">Refresh</button>
+              <button id="btnAddWebUser" class="sm gold" type="button">➕ New web user</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            For Directors, executive management and the Board Audit Committee who do not work in Telegram. Passwords
+            are stored only as scrypt digests; a 6-digit authenticator code is required once enrolled; eight single-use
+            recovery codes are issued at enrolment.
+          </div>
+          <div id="webUserForm" class="grid-2 hidden" style="margin-bottom:10px;">
+            <input id="webUserEmail" type="email" placeholder="name@bank.example" />
+            <input id="webUserFullName" type="text" placeholder="Full name" />
+            <select id="webUserRole"></select>
+            <input id="webUserUnit" type="text" placeholder="Unit (optional, e.g. Head Office)" />
+            <input id="webUserDistricts" type="text" placeholder="Districts (ADE, ADW — comma separated)" />
+            <input id="webUserBranches" type="text" placeholder="Branches (ADE-002, ADE-005)" />
+            <div class="row" style="gap:8px;grid-column:1 / -1;">
+              <button id="btnCreateWebUser" class="gold" type="button">Create identity</button>
+              <button id="btnCancelWebUser" class="ghost" type="button">Cancel</button>
+            </div>
+          </div>
+          <div id="webUserArea" class="muted">Loading web identities…</div>
+        </div>
+
         <div class="card">
           <div class="card-title">⚖️ Role-Based Permission Matrix (Configurable)</div>
           <div class="muted" style="margin-bottom:8px;">
@@ -1269,6 +1406,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     branches: "🏦 Branch Register & Engagements",
     review: "🗂️ Review, Approval & Lock Queue",
     boardpack: "📊 Board Audit Committee & NBE Pack",
+    reports: "📑 Consolidated Reports, QAIP & IIA Conformance",
     followup: "⏰ Follow-Up & Management Action Plan",
     annex: "📑 Extracted Annex Schedules",
     batch: "📦 Multi-Finding Batch Tracker",
@@ -1302,7 +1440,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       name = "analyzer";
     }
     document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-    ["analyzer", "annex", "batch", "branches", "review", "followup", "boardpack", "logs", "library", "users"].forEach(p => {
+    ["analyzer", "annex", "batch", "branches", "review", "followup", "reports", "boardpack", "logs", "library", "users"].forEach(p => {
       const el = $(`pane-${p}`);
       if (p === "library" || p === "users") {
         el.classList.toggle("hidden", p !== name || !session.is_admin);
@@ -1321,6 +1459,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     if (name === "review") loadReviewQueue();
     if (name === "followup") loadTickets();
     if (name === "boardpack") loadBoardPack();
+    if (name === "reports") loadReports();
+    if (name === "users" && typeof loadWebUsers === "function") loadWebUsers();
   }
   document.querySelectorAll(".nav-btn").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1438,8 +1578,23 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   async function initAuth() {
     if (!tgInitData) {
-      authBadge.textContent = "Locked";
-      passcodeCard.classList.remove("hidden");
+      // Browser: a web identity session cookie is the preferred channel.
+      try {
+        const resp = await fetch("/api/me", { headers: authHeaders() });
+        if (resp.ok) {
+          applySessionUI(await resp.json());
+          closeLogin();
+          if (typeof loadWebUsers === "function") loadWebUsers();
+          return;
+        }
+        if (passEl.value.trim()) {
+          authBadge.textContent = "Locked";
+          passcodeCard.classList.remove("hidden");
+          return;
+        }
+      } catch {}
+      authBadge.textContent = "Sign in required";
+      openLogin();
       return;
     }
     try {
@@ -1462,7 +1617,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const data = await resp.json();
     if (!resp.ok) { alert(data.error || "Invalid Passcode"); return; }
     applySessionUI(data);
-    if (data.is_admin) loadDocs();
+    if (data.is_admin) { loadDocs(); if (typeof loadWebUsers === "function") loadWebUsers(); }
   });
 
   // -------- TAB 1: ANALYZER --------
@@ -3307,6 +3462,502 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   $("btnPackLock").addEventListener("click", lockPeriod);
   $("btnPackUnlock").addEventListener("click", unlockPeriod);
 
+
+
+  // ======================================================================
+  // WEB IDENTITY: sign-in, TOTP, and administration
+  // ======================================================================
+  let loginChallenge = "";
+  let loginEmail = "";
+
+  function loginMsg(text, ok = false) {
+    const box = $("loginMsg");
+    box.textContent = text || "";
+    box.classList.toggle("ok", Boolean(ok));
+  }
+
+  function showLoginStep(step) {
+    $("loginStepPassword").classList.toggle("hidden", step !== "password");
+    $("loginStepTotp").classList.toggle("hidden", step !== "totp");
+    $("loginStepRecovery").classList.toggle("hidden", step !== "recovery");
+    $("loginSteps").textContent = step === "password"
+      ? "Step 1 of 2 — email and password"
+      : "Step 2 of 2 — second factor";
+  }
+
+  function openLogin() {
+    $("loginOverlay").classList.remove("hidden");
+    showLoginStep("password");
+    loginMsg("");
+
+    // Preset from the URL when an administrator sends an invite link
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const email = params.get("email");
+      if (email) $("loginEmail").value = email;
+    } catch {}
+  }
+
+  function closeLogin() {
+    $("loginOverlay").classList.add("hidden");
+    $("loginPassword").value = "";
+    $("loginTotp").value = "";
+    $("loginRecovery").value = "";
+  }
+
+  async function loginSubmit(payload) {
+    const resp = await fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    let data = {};
+    try { data = await resp.json(); } catch {}
+    if (!resp.ok || data.ok === false) throw new Error(data.error || `Sign-in failed (${resp.status})`);
+    return data;
+  }
+
+  async function loginNext() {
+    const email = $("loginEmail").value.trim();
+    const password = $("loginPassword").value;
+    if (!email || !password) { loginMsg("Enter your email and password."); return; }
+    loginMsg("");
+    $("btnLoginNext").disabled = true;
+    try {
+      const data = await loginSubmit({ action: "login", email, password });
+      if (data.status === "totp_required") {
+        loginChallenge = data.challenge;
+        loginEmail = email;
+        showLoginStep("totp");
+        $("loginTotp").focus();
+        return;
+      }
+      await afterLogin(data);
+    } catch (e) {
+      loginMsg(e.message);
+    } finally {
+      $("btnLoginNext").disabled = false;
+    }
+  }
+
+  async function loginWithSecondFactor(code) {
+    if (!loginChallenge) { showLoginStep("password"); loginMsg("Start again with your password."); return; }
+    loginMsg("");
+    try {
+      const data = await loginSubmit({ action: "totp", challenge: loginChallenge, code });
+      await afterLogin(data);
+    } catch (e) {
+      loginMsg(e.message);
+    }
+  }
+
+  async function afterLogin(data) {
+    closeLogin();
+    await initAuth();
+    if (data && data.must_change_password) {
+      setTimeout(showChangePassword, 400);
+    }
+  }
+
+  function showChangePassword() {
+    const current = prompt("Set a new password.\n\nCurrent password:", "");
+    if (!current) return;
+    const next = prompt("New password (12+ characters, 3 of: lower, upper, digit, symbol):", "");
+    if (!next) return;
+    fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "change_password", current_password: current, new_password: next }),
+    })
+      .then(async resp => ({ ok: resp.ok, data: await resp.json().catch(() => ({})) }))
+      .then(result => {
+        alert(result.ok ? "Password changed. Please sign in again with the new password." : (result.data.error || "Change failed."));
+        if (result.ok) { session.authenticated = false; openLogin(); }
+      });
+  }
+
+  async function signOut() {
+    try { await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); } catch {}
+    session = { authenticated: false, mode: "", user_id: 0, username: "", is_admin: false, can_upload: false };
+    authBadge.textContent = "Signed out";
+    authBadge.classList.remove("ok");
+    openLogin();
+  }
+
+  async function loadWebUsers() {
+    if (!session.authenticated) return;
+    try {
+      const data = await regApi("/api/auth?users=1");
+      renderWebUsers(data.users || []);
+    } catch (e) {
+      $("webUserArea").innerHTML = `<span class="muted">⚠️ ${escapeHtml(e.message)}</span>`;
+    }
+  }
+
+  function renderWebUsers(users) {
+    if (!users.length) {
+      $("webUserArea").innerHTML = `<span class="muted">No web identities yet. Use <b>➕ New web user</b> to create the first one (for example the Chief Audit Officer or the Board Audit Committee chair).</span>`;
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+      <th>User</th><th>Role &amp; scope</th><th>2FA</th><th>State</th><th>Last sign-in</th><th>Actions</th>
+      </tr></thead><tbody>`;
+    for (const u of users) {
+      const scope = [u.unit, ...(u.districts || []), ...(u.branches || [])].filter(Boolean).join(" · ") || "All branches";
+      html += `<tr>
+        <td><b>${escapeHtml(u.full_name || u.email)}</b>
+          <div class="reg-note">${escapeHtml(u.email)} · ${escapeHtml(u.user_id)}</div></td>
+        <td>${escapeHtml(u.role_label)}<div class="reg-note">${escapeHtml(scope)}</div></td>
+        <td>${u.totp_enabled
+            ? `<span class="chip ok">TOTP on</span><div class="reg-note">${u.recovery_codes_left} recovery code(s)</div>`
+            : `<span class="chip warn">No 2FA</span>`}</td>
+        <td>${u.is_active ? statePill("Active") : statePill("Closed")}
+          ${u.locked_until ? `<div class="reg-note">locked until ${escapeHtml(u.locked_until)}</div>` : ""}
+          ${u.must_change_password ? `<div class="reg-note">must change password</div>` : ""}</td>
+        <td>${escapeHtml(u.last_login_at || "—")}</td>
+        <td><div class="reg-actions">
+          <button class="sm emerald wu-enrol" data-id="${escapeHtml(u.user_id)}" type="button"
+            title="${u.totp_enabled ? "Re-enrol authenticator" : "Set up authenticator"}">🔑 TOTP</button>
+          <button class="sm ghost wu-reset" data-id="${escapeHtml(u.user_id)}" type="button">↺ Reset</button>
+          <button class="sm ghost wu-unlock" data-id="${escapeHtml(u.user_id)}" type="button">🔓</button>
+          <button class="sm ghost wu-revoke" data-id="${escapeHtml(u.user_id)}" type="button">⏏ Sessions</button>
+          <button class="sm del wu-disable" data-id="${escapeHtml(u.user_id)}" type="button">${u.is_active ? "Disable" : "Disabled"}</button>
+        </div></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>
+      <div id="enrolPanel" class="card hidden" style="margin-top:10px;background:var(--surface-2,#f7f9fc);"></div>`;
+    $("webUserArea").innerHTML = html;
+    $("webUserArea").querySelectorAll(".wu-enrol").forEach(b => b.addEventListener("click", () => beginWebEnrolment(b.dataset.id)));
+    $("webUserArea").querySelectorAll(".wu-reset").forEach(b => b.addEventListener("click", () => resetWebPassword(b.dataset.id)));
+    $("webUserArea").querySelectorAll(".wu-unlock").forEach(b => b.addEventListener("click", () => webUserAction("unlock", b.dataset.id)));
+    $("webUserArea").querySelectorAll(".wu-revoke").forEach(b => b.addEventListener("click", () => webUserAction("revoke_sessions", b.dataset.id)));
+    $("webUserArea").querySelectorAll(".wu-disable").forEach(b => b.addEventListener("click", () => {
+      if (!confirm("Disable this web identity and revoke every session?")) return;
+      webUserAction("disable_user", b.dataset.id);
+    }));
+  }
+
+  function toggleWebUserForm(show) {
+    $("webUserForm").classList.toggle("hidden", !show);
+    if (show) {
+      if (!$("webUserRole").options.length) {
+        $("webUserRole").innerHTML = $("newUserRole").innerHTML;
+        $("webUserRole").value = "audit_director";
+      }
+      $("webUserEmail").focus();
+    }
+  }
+
+  async function createWebUser() {
+    const body = {
+      action: "create_user",
+      email: $("webUserEmail").value.trim(),
+      full_name: $("webUserFullName").value.trim(),
+      role: $("webUserRole").value,
+      unit: $("webUserUnit").value.trim(),
+      districts: $("webUserDistricts").value.split(",").map(v => v.trim().toUpperCase()).filter(Boolean),
+      branches: $("webUserBranches").value.split(",").map(v => v.trim().toUpperCase()).filter(Boolean),
+    };
+    try {
+      const data = await regApi("/api/auth", "POST", body);
+      const temp = data.user.temporary_password;
+      alert(`Identity created for ${data.user.email}\n\nTemporary password:\n${temp}\n\nGive it to the user privately — they must change it at first sign-in, then set up the authenticator (🔑 TOTP).`);
+      toggleWebUserForm(false);
+      $("webUserEmail").value = ""; $("webUserFullName").value = "";
+      $("webUserDistricts").value = ""; $("webUserBranches").value = ""; $("webUserUnit").value = "";
+      await loadWebUsers();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function beginWebEnrolment(userId) {
+    try {
+      const data = await regApi(`/api/auth?enrol=${encodeURIComponent(userId)}`);
+      const e = data.enrolment;
+      const panel = $("enrolPanel");
+      panel.classList.remove("hidden");
+      panel.innerHTML = `
+        <div class="card-title" style="margin-bottom:6px;">🔑 Authenticator enrolment — ${escapeHtml(e.email)}</div>
+        <div class="muted" style="margin-bottom:8px;">
+          In Google Authenticator, Microsoft Authenticator, 1Password or Authy choose
+          <b>Add account → Enter a setup key</b>, then type this key (30-second, 6-digit codes):
+        </div>
+        <div class="totp-secret">${escapeHtml(e.secret)}</div>
+        <div class="reg-note" style="margin:8px 0;">Advanced: <code>${escapeHtml(e.otpauth_uri)}</code></div>
+        <div class="row" style="gap:8px;">
+          <input id="enrolCode" type="text" inputmode="numeric" maxlength="7" placeholder="Enter the 6-digit code shown" style="flex:1;" />
+          <button id="btnEnrolConfirm" class="gold" type="button">Confirm enrolment</button>
+        </div>
+        <div id="enrolMsg" class="login-msg"></div>`;
+      $("btnEnrolConfirm").addEventListener("click", () => confirmWebEnrolment(userId));
+      $("enrolCode").focus();
+    } catch (err) { alert(err.message); }
+  }
+
+  async function confirmWebEnrolment(userId) {
+    const code = $("enrolCode").value.trim();
+    if (!code) return;
+    try {
+      const data = await regApi("/api/auth", "POST", { action: "enrol_confirm", user_id: userId, code });
+      const codes = data.enrolment.recovery_codes || [];
+      alert(`Authenticator enrolled for ${data.enrolment.email}.\n\nSAVE THESE 8 SINGLE-USE RECOVERY CODES NOW — they are shown only once:\n\n${codes.join("\n")}`);
+      await loadWebUsers();
+    } catch (e) {
+      $("enrolMsg").textContent = e.message;
+    }
+  }
+
+  async function resetWebPassword(userId) {
+    if (!confirm("Reset this user's password? Every session is revoked and 2FA stays as it is.")) return;
+    try {
+      const data = await regApi("/api/auth", "POST", { action: "reset_password", user_id: userId });
+      alert(`New temporary password for ${data.user.email}:\n\n${data.user.temporary_password}\n\nThe user must change it at next sign-in.`);
+      await loadWebUsers();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function webUserAction(action, userId) {
+    try {
+      const data = await regApi("/api/auth", "POST", { action, user_id: userId });
+      if (data.revoked !== undefined) alert(`${data.revoked} session(s) revoked.`);
+      await loadWebUsers();
+    } catch (e) { alert(e.message); }
+  }
+
+  // ======================================================================
+  // CONSOLIDATED REPORTS + QAIP
+  // ======================================================================
+  function reportScopeValue() {
+    const mode = $("reportScope").value;
+    if (mode === "district") return { scope: "district", target: $("reportDistrict").value };
+    if (mode === "branch") return { scope: "branch", target: $("reportBranch").value };
+    return { scope: "enterprise", target: "" };
+  }
+
+  async function loadReports() {
+    if (!session.authenticated) return;
+    if (!$("reportPeriod").value) $("reportPeriod").value = defaultPeriod();
+    await fillReportScope();
+    await Promise.all([previewReports(), loadQaip()]);
+  }
+
+  async function fillReportScope() {
+    if ($("reportDistrict").options.length) return;
+    try {
+      const data = await regApi("/api/directory");
+      $("reportDistrict").innerHTML = (data.districts || [])
+        .map(d => `<option value="${escapeHtml(d.code)}">${escapeHtml(d.code)} — ${escapeHtml(d.name || "")}</option>`).join("");
+      $("reportBranch").innerHTML = (data.branches || [])
+        .map(b => `<option value="${escapeHtml(b.code)}">${escapeHtml(b.code)} — ${escapeHtml(b.name || "")}</option>`).join("");
+    } catch {}
+  }
+
+  async function previewReports() {
+    const period = $("reportPeriod").value.trim() || defaultPeriod();
+    const { scope, target } = reportScopeValue();
+    try {
+      const qs = `period=${encodeURIComponent(period)}&scope=${scope}${target ? `&target=${encodeURIComponent(target)}` : ""}`;
+      const data = await regApi(`/api/consolidated?${qs}`);
+      renderConsolidated(data.report);
+    } catch (e) {
+      $("reportBody").innerHTML = `<span class="muted">⚠️ ${escapeHtml(e.message)}</span>`;
+    }
+  }
+
+  function renderConsolidated(report) {
+    const k = report.kpis || {};
+    const kpi = (v, l) => `<div class="kpi"><div class="kpi-v">${v}</div><div class="kpi-l">${escapeHtml(l)}</div></div>`;
+    $("reportKpis").innerHTML = [
+      kpi(k.findings_period ?? 0, "Findings in period"),
+      kpi((k.change_findings > 0 ? "▲ " : k.change_findings < 0 ? "▼ " : "") + Math.abs(k.change_findings ?? 0), "vs prior period"),
+      kpi(money(k.exposure_period), "Exposure ETB"),
+      kpi((k.tickets_overdue ?? 0), "Overdue MAPs"),
+      kpi(`${k.branches_audited ?? 0}/${k.branches_in_scope ?? 0}`, "Branches audited"),
+      kpi(`${report.qaip?.overall_score ?? "—"}%`, "QAIP score"),
+    ].join("");
+
+    const districtRows = (report.districts || []).map(d => `<tr>
+      <td><b>${escapeHtml(d.district_code)}</b></td>
+      <td>${d.branches}</td><td>${d.audited}</td><td>${d.coverage_percent}%</td>
+      <td>${d.findings}</td><td>${d.critical_high}</td>
+      <td>${money(d.exposure_etb)}</td><td>${d.tickets_open}/${d.tickets_overdue}</td>
+      <td>${d.avg_score ?? "—"}</td></tr>`).join("");
+
+    const branchRows = (report.branches || []).map(b => `<tr>
+      <td><b>${escapeHtml(b.branch_code)}</b></td>
+      <td>${statePill(b.rating)}</td>
+      <td>${b.score}</td>
+      <td>${b.findings_period}</td>
+      <td>${money(b.exposure_etb)}</td>
+      <td>${b.tickets_overdue}</td>
+      <td>${escapeHtml(b.next_audit_due || "—")}</td></tr>`).join("");
+
+    const trendRows = (report.trend || []).map(t => `<tr>
+      <td>${escapeHtml(t.period)}</td><td>${t.findings}</td><td>${t.critical_high}</td>
+      <td>${money(t.exposure_etb)}</td><td>${t.open_findings}</td>
+      <td>${t.branches_audited}</td><td>${t.avg_branch_score ?? "—"}</td></tr>`).join("");
+
+    const systemicRows = (report.systemic_clusters || []).map(c => `<tr>
+      <td>${escapeHtml(c.title || "")}</td><td>${escapeHtml(c.area || "")}</td>
+      <td>${escapeHtml(String(c.severity || ""))}</td><td>${c.branch_count}</td></tr>`).join("");
+
+    const overdueRows = ((report.ageing || {}).items || []).filter(t => t.days > 0).slice(0, 12).map(t => `<tr>
+      <td><code>${escapeHtml(t.ticket_id)}</code></td><td>${escapeHtml(t.branch_code)}</td>
+      <td>${escapeHtml(String(t.title || "").slice(0, 46))}</td><td>${escapeHtml(t.owner || "—")}</td>
+      <td>${escapeHtml(t.target_date || "—")}</td><td>${t.days}</td></tr>`).join("");
+
+    $("reportBody").innerHTML = `
+      <div class="sec-block">
+        <div class="sec-title">Scope — ${escapeHtml(report.scope?.label || "")} · ${escapeHtml(report.period_label || "")}</div>
+        <div class="sec-body">
+          ${k.findings_period ?? 0} finding(s) in the period (${k.change_findings > 0 ? "+" : ""}${k.change_findings ?? 0} vs ${escapeHtml(report.prior_period || "")}),
+          ETB ${money(k.exposure_period)} quantified exposure, ${k.findings_open ?? 0} still open,
+          ${k.tickets_open ?? 0} open action(s) of which ${k.tickets_overdue ?? 0} are overdue (${k.overdue_rate ?? 0}%),
+          ${(report.systemic_clusters || []).length} systemic pattern(s), ${(report.recurring_patterns || []).length} recurring pattern(s).
+        </div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Consolidated by district</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+          <th>District</th><th>Branches</th><th>Audited</th><th>Coverage</th><th>Findings</th><th>C/H</th>
+          <th>Exposure</th><th>MAP open/overdue</th><th>Avg score</th></tr></thead><tbody>
+          ${districtRows || `<tr><td colspan="9">No district activity.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Consolidated by branch</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+          <th>Branch</th><th>Rating</th><th>Score</th><th>Findings</th><th>Exposure</th><th>Overdue</th><th>Next audit</th>
+          </tr></thead><tbody>${branchRows || `<tr><td colspan="7">No branches in scope.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Four-period trend</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+          <th>Period</th><th>Findings</th><th>C/H</th><th>Exposure</th><th>Open</th><th>Branches</th><th>Avg score</th>
+          </tr></thead><tbody>${trendRows}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Systemic patterns (≥3 branches)</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+          <th>Pattern</th><th>Area</th><th>Severity</th><th>Branches</th></tr></thead><tbody>
+          ${systemicRows || `<tr><td colspan="4">None in this scope.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Overdue management actions</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+          <th>Ticket</th><th>Branch</th><th>Finding</th><th>Owner</th><th>Target</th><th>Days</th></tr></thead><tbody>
+          ${overdueRows || `<tr><td colspan="6">No overdue actions.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="reg-note">Report hash (SHA-256): <code>${escapeHtml(report.consolidated_hash || "")}</code></div>`;
+  }
+
+  async function downloadReport(fmt) {
+    const period = ($("reportPeriod").value.trim() || defaultPeriod());
+    const { scope, target } = reportScopeValue();
+    const qs = `period=${encodeURIComponent(period)}&scope=${scope}${target ? `&target=${encodeURIComponent(target)}` : ""}&format=${fmt}`;
+    try {
+      const resp = await fetch(`/api/consolidated?${qs}`, { headers: authHeaders() });
+      if (!resp.ok) {
+        let msg = `Report generation failed (${resp.status})`;
+        try { const d = await resp.json(); msg = d.error || msg; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const suffix = target ? `_${target}` : "";
+      a.href = url;
+      a.download = `Consolidated_Audit_Report_${period}${suffix}.${fmt}`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      regStatus("reportStatus", `✅ ${fmt.toUpperCase()} downloaded.${resp.headers.get("X-Report-SHA256") ? " Hash " + resp.headers.get("X-Report-SHA256").slice(0, 16) + "…" : ""}`);
+    } catch (e) { regStatus("reportStatus", `❌ ${e.message}`, false); }
+  }
+
+  async function downloadQaip() {
+    const period = ($("reportPeriod").value.trim() || defaultPeriod());
+    try {
+      const resp = await fetch(`/api/qaip?period=${encodeURIComponent(period)}&format=docx`, { headers: authHeaders() });
+      if (!resp.ok) {
+        let msg = `QAIP generation failed (${resp.status})`;
+        try { const d = await resp.json(); msg = d.error || msg; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `QAIP_Report_${period}.docx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      regStatus("reportStatus", "✅ QAIP report downloaded.");
+    } catch (e) { regStatus("reportStatus", `❌ ${e.message}`, false); }
+  }
+
+  async function loadQaip() {
+    if (!session.authenticated) return;
+    const period = ($("reportPeriod").value.trim() || defaultPeriod());
+    try {
+      const data = await regApi(`/api/qaip?period=${encodeURIComponent(period)}`);
+      renderQaip(data.qaip);
+    } catch (e) {
+      $("qaipArea").innerHTML = `<span class="muted">${can("view_qaip") ? "⚠️ " + escapeHtml(e.message) : "Your role cannot view the QAIP metrics. Quality metrics are available to supervisors, the QA reviewer, the Director, the CAO and the Board Audit Committee."}</span>`;
+      $("qaipBadge").textContent = "Restricted";
+    }
+  }
+
+  function renderQaip(qaip) {
+    if (!qaip) return;
+    $("qaipBadge").textContent = `${qaip.overall_score}% · ${qaip.overall_status}`;
+    $("qaipBadge").className = `chip ${qaip.overall_score >= 90 ? "ok" : qaip.overall_score >= 70 ? "warn" : "del"}`;
+    const metrics = (qaip.metrics || []).map(m => {
+      const cls = m.status === "Green" ? "st-closed" : m.status === "Amber" ? "st-open" : m.status === "Red" ? "st-returned" : "st-active";
+      return `<tr>
+        <td>${escapeHtml(m.label)}<div class="reg-note">${escapeHtml(m.basis)}</div></td>
+        <td>${m.value === null ? "—" : m.value + (m.unit === "%" ? "%" : " " + m.unit)}</td>
+        <td>${m.target}${m.unit === "%" ? "%" : " " + m.unit}</td>
+        <td><span class="pill ${cls}">${escapeHtml(m.status)}</span></td>
+        <td class="reg-note">${escapeHtml((m.standards || []).join(", "))}</td></tr>`;
+    }).join("");
+    const std = qaip.standards || {};
+    const counts = std.counts || {};
+    $("qaipArea").innerHTML = `
+      <div class="table-scroll"><table class="reg-tbl"><thead><tr>
+        <th>Metric</th><th>Result</th><th>Target</th><th>Rating</th><th>IIA</th></tr></thead><tbody>${metrics}</tbody></table></div>
+      <div class="sec-block" style="margin-top:10px;">
+        <div class="sec-title">IIA Global Internal Audit Standards (2024) — ${std.total_standards || 0} standards mapped</div>
+        <div class="sec-body">
+          ${counts.automated || 0} evidenced automatically · ${counts.supported || 0} supported by the platform ·
+          ${counts.manual || 0} maintained as manual documents · <b>${std.covered_pct || 0}% covered</b>.
+        </div>
+      </div>`;
+  }
+
+  $("btnLoginNext").addEventListener("click", loginNext);
+  $("loginPassword").addEventListener("keydown", e => { if (e.key === "Enter") loginNext(); });
+  $("btnLoginTotp").addEventListener("click", () => loginWithSecondFactor($("loginTotp").value.trim()));
+  $("loginTotp").addEventListener("keydown", e => { if (e.key === "Enter") loginWithSecondFactor($("loginTotp").value.trim()); });
+  $("btnUseRecovery").addEventListener("click", () => { showLoginStep("recovery"); $("loginRecovery").focus(); });
+  $("btnLoginRecovery").addEventListener("click", () => loginWithSecondFactor($("loginRecovery").value.trim()));
+  $("btnShowPasscode").addEventListener("click", () => {
+    closeLogin();
+    passcodeCard.classList.remove("hidden");
+    passEl.focus();
+  });
+
+  $("btnAddWebUser").addEventListener("click", () => toggleWebUserForm($("webUserForm").classList.contains("hidden")));
+  $("btnCancelWebUser").addEventListener("click", () => toggleWebUserForm(false));
+  $("btnCreateWebUser").addEventListener("click", createWebUser);
+  $("btnWebUsers").addEventListener("click", loadWebUsers);
+  $("btnRefreshReports").addEventListener("click", loadReports);
+  $("btnReportPreview").addEventListener("click", previewReports);
+  $("btnReportDocx").addEventListener("click", () => downloadReport("docx"));
+  $("btnReportXlsx").addEventListener("click", () => downloadReport("xlsx"));
+  $("btnQaipDocx").addEventListener("click", downloadQaip);
+  $("reportScope").addEventListener("change", () => {
+    const mode = $("reportScope").value;
+    $("reportDistrict").classList.toggle("hidden", mode !== "district");
+    $("reportBranch").classList.toggle("hidden", mode !== "branch");
+  });
+  $("reportPeriod").addEventListener("change", () => { previewReports(); loadQaip(); });
 
   initAuth();
 </script>

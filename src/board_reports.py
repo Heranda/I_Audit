@@ -334,7 +334,14 @@ def _body(doc: Document, text: str, size: int = 10, italic: bool = False, color:
     p.paragraph_format.space_after = Pt(3)
 
 
-def _table(doc: Document, headers: list[str], rows: list[list[str]], widths: list[float] | None = None) -> Any:
+def _table(
+    doc: Document,
+    headers: list[str],
+    rows: list[list[str]],
+    widths: list[float] | None = None,
+    font_size: float = 8.5,
+    stripes: bool = True,
+) -> Any:
     table = doc.add_table(rows=1, cols=len(headers))
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -343,7 +350,7 @@ def _table(doc: Document, headers: list[str], rows: list[list[str]], widths: lis
         hdr[idx].text = ""
         run = hdr[idx].paragraphs[0].add_run(str(text))
         run.bold = True
-        run.font.size = Pt(8.5)
+        run.font.size = Pt(font_size)
         run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
         _shade(hdr[idx], HDR_FILL)
     for r_idx, row in enumerate(rows):
@@ -351,8 +358,8 @@ def _table(doc: Document, headers: list[str], rows: list[list[str]], widths: lis
         for c_idx, value in enumerate(row):
             cells[c_idx].text = ""
             run = cells[c_idx].paragraphs[0].add_run(str(value))
-            run.font.size = Pt(8.5)
-            if r_idx % 2 == 1:
+            run.font.size = Pt(font_size)
+            if stripes and r_idx % 2 == 1:
                 _shade(cells[c_idx], ALT_FILL)
     if widths:
         for row in table.rows:

@@ -29,11 +29,17 @@ data, not code.
 | Roles | 16 | **22** (adds Audit Manager, QA Reviewer, Branch Manager, District Business Director, CEO/Top Management, Board Audit Committee) |
 | Evidence files | references only | **immutable encrypted object store** (Supabase Storage) with SHA-256, custody log, second-person verification, sealed on lock |
 | Board / NBE reporting | none | **Board Audit Committee pack (.docx)** with heatmap, systemic patterns, ageing, NBE summary — and **period locking** |
+| Consolidated reporting | per-branch documents only | **one consolidated pack** (enterprise / district / branch) in **.docx and a 10-sheet analyst .xlsx**: league tables, four-period trend, recurrence, ageing, evidence custody, QAIP |
+| Quality assurance (QAIP) | none | **10 quality metrics** computed from the register + **all 52 IIA 2024 Standards mapped** with evidence and support level |
+| Management / Board sign-in | Telegram only | **email + password + TOTP 2FA** web identities with server-side sessions, lockout and audit trail |
 
-Test coverage: `tests/test_enterprise_governance.py` (19 tests) and
-`tests/test_evidence_and_board_pack.py` (8 tests) — scope isolation,
+Test coverage: `tests/test_enterprise_governance.py` (19 tests),
+`tests/test_evidence_and_board_pack.py` (8 tests) and
+`tests/test_identity_and_consolidated.py` (10 tests) — scope isolation,
 maker-checker, lock immutability, tamper detection, SoD on remediation, durability
-across restarts, HTTP API authorisation, and the redaction round-trip.
+across restarts, HTTP API authorisation, the redaction round-trip, password/TOTP
+correctness (RFC 6238 vector, replay, lockout, idle expiry), QAIP arithmetic and
+consolidated-report aggregation and rendering.
 
 ---
 
@@ -217,6 +223,85 @@ automatically), or an `evidence_blobs` table for Postgres/SQLite deployments.
 
 ---
 
+## 8c. Web identity for management and the Board
+
+Telegram remains the auditor channel. Directors, executive management and the
+Board Audit Committee get an ordinary web login (`src/web_identity.py`).
+
+| Property | Implementation |
+|---|---|
+| Password storage | **scrypt** (N=16384, r=8, p=1) with a per-user salt; plaintext is never stored, never logged, never returned by any API |
+| Password policy | 12+ characters and at least three of lower / upper / digit / symbol; reuse of the current password refused |
+| Second factor | **TOTP** (RFC 6238, SHA-1, 6 digits, 30-second step, ±1 window) plus **8 single-use recovery codes** (stored as SHA-256 digests) |
+| Replay protection | a TOTP counter used once cannot be used again; the enrolment code is the single documented exception |
+| Sessions | server-side record (`web_sessions`) + HMAC-signed `ibia_session` cookie (HttpOnly, Secure on HTTPS, SameSite=Lax); 12-hour absolute life, 90-minute idle timeout, revocation on disable / password change / log-out |
+| Lockout | 5 failed attempts → 15-minute lock (`423`), per-account counter, per-IP rate limit on the endpoint |
+| Enumeration | unknown email and wrong password return the identical `401 bad_credentials` |
+| Attribution | each web identity maps to a stable 12-digit numeric id that cannot collide with a Telegram id; role, district and branch scope come from the same 22-role matrix |
+| Audit | WEB_LOGIN / WEB_TOTP / WEB_LOCKOUT / WEB_SESSION / WEB_LOGOUT / WEB_PASSWORD_* rows in the persistent audit log |
+
+The Mini App opens a sign-in overlay automatically when no Telegram session and no
+valid cookie are present: email + password → 6-digit code (or a recovery code) →
+the normal interface, scoped by role. Enrolment is a two-step administrator flow
+(`/api/auth?enrol=WU-0001` → confirm with a live code) that returns the secret once
+and the recovery codes once.
+
+---
+
+## 8d. Quality assurance (QAIP) and IIA Standards conformance
+
+`src/qaip.py` implements Principle 12 — Enhance Quality and Standard 8.3.
+
+Ten metrics, each with a target, a rating and the standards it supports:
+plan completion, review turnaround, five-C documentation completeness, evidence
+coverage on locked findings, second-officer evidence verification, independent
+review coverage, MAP closure rate, overdue management actions, independent
+verification of closures, and deterministic rating coverage. Denominators of zero
+are reported as **Not measured** rather than as a failure, so a fresh register is
+not painted red. The weighted score maps to Conforming (≥90), Partially conforming
+(≥70) or Improvement required.
+
+All **52 standards** of the IIA *Global Internal Audit Standards* (2024, effective
+9 January 2025) are mapped, grouped by the five domains and fifteen principles,
+each with the evidence this platform produces and whether that evidence is
+**Automated**, **Supported** or a **Manual document**. Current coverage: 25
+automated, 15 supported, 12 manual (≈77%).
+
+Outputs: `/api/qaip` (JSON) and `/api/qaip?format=docx` (report with metrics,
+basis of each metric, domain map, full standards table and a sign-off block).
+
+---
+
+## 8e. Consolidated audit report
+
+`src/consolidated_reports.py` produces one pack for the **enterprise**, a
+**district** or a **single branch**, and the content is identical across the two
+formats.
+
+| Section | Content |
+|---|---|
+| 1–2 | Executive summary with movement against the prior period, enterprise scorecard |
+| 3 | District league table: coverage %, findings, critical/high, exposure, open findings, MAP open/overdue, average score |
+| 4 | Branch-by-branch table: rating, score, findings, exposure, open items, MAP, last and next audit |
+| 5–7 | Shaded audit-area × district heatmap, rating distribution, four-period trend |
+| 8–9 | Systemic patterns (≥3 branches) and recurring patterns across periods |
+| 10–11 | Highest quantified exposures, MAP ageing matrix and the overdue list with owners |
+| 12–13 | NBE compliance summary, audit coverage and plan status |
+| 14–15 | Evidence custody and retention, QAIP metrics and the IIA conformance map |
+| 16 | Governance sign-off with the report SHA-256 |
+
+The `.xlsx` companion has ten sheets (Cover, KPIs, Districts, Branches, Heatmap,
+Trend, Follow-up, Systemic, QAIP, IIA Standards) with frozen headers and colour
+coding, so analysts can pivot on the same numbers the Board sees. Both files are
+generated in memory, carry a content hash, and are written to the audit log
+(`REPORT_CONSOLIDATED_DOCX` / `_XLSX`) with that hash.
+
+Scope is enforced twice: the endpoint permission (`export_consolidated`) and the
+row-level scope. A district auditor can produce their district pack and cannot
+open another district; a branch auditor sees their branch only.
+
+---
+
 ## 9. API surface
 
 | Method | Path | Purpose |
@@ -230,6 +315,9 @@ automatically), or an `evidence_blobs` table for Postgres/SQLite deployments.
 | GET | `/api/lineage` | version chain + `verify=1` integrity check |
 | GET/POST | `/api/evidence` | upload (`data_base64`), list by finding, verify, detail, `?download=1` |
 | GET/POST | `/api/board-pack` | pack JSON, `format=docx`, `periods=1`, lock / unlock |
+| GET | `/api/consolidated` | consolidated report: `period`, `scope=enterprise\|district\|branch`, `target`, `format=json\|docx\|xlsx` |
+| GET | `/api/qaip` | QAIP metrics + IIA conformance: `period`, `format=json\|docx` |
+| GET/POST | `/api/auth` | `me=1`, `users=1`, `enrol=<id>`, and actions `login`, `totp`, `logout`, `change_password`, `create_user`, `update_user`, `reset_password`, `unlock`, `enrol_begin`, `enrol_confirm`, `disable_totp`, `revoke_sessions` |
 
 All endpoints authenticate with the existing Telegram `initData` or admin
 passcode, then authorise twice (endpoint permission, then branch scope). Denials
@@ -244,9 +332,10 @@ are written to the persistent audit log as `ACCESS_DENIED`.
 `/branches` — branch register with ratings and cycle status
 `/engage ADE-002 2026-12` — open an engagement (Team Leader and above)
 
-The Mini App adds four panes: **Branches & Engagements** (with an evidence drawer),
-**Review Queue**, **Follow-Up & MAP**, and **Board Pack**, plus scope fields in
-**Users & Access**.
+The Mini App adds five panes: **Branches & Engagements** (with an evidence drawer),
+**Review Queue**, **Follow-Up & MAP**, **Consolidated Reports** (with QAIP and IIA
+conformance), and **Board Pack**, plus web-identity administration and scope fields
+in **Users & Access**, and a full sign-in overlay for non-Telegram users.
 
 ---
 
@@ -268,8 +357,9 @@ The Mini App adds four panes: **Branches & Engagements** (with an evidence drawe
 
 ## 12. Next increments (not in this build)
 
-* Web identity for management/Board users (email + TOTP or Entra ID); the current
-  channel is Telegram plus the admin passcode.
+* SSO / Entra ID federation as an additional sign-in method next to the local
+  email + TOTP identities.
+* Background job queue and progress reporting for large PDF ingestion.
 * Board Audit Committee / NBE reporting pack templates and period locking.
 * Audit plan module (risk-based annual plan, budget vs. actual hours).
 * Optional cron (external scheduler) for deadline reminder messages.

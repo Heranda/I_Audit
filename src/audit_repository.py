@@ -26,6 +26,13 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from .audit_records import RecordStore
+from .board_reports import _in_range, normalize_period, period_bounds
+from .consolidated_reports import (
+    build_consolidated_data,
+    filename_for,
+    render_consolidated_docx,
+    render_consolidated_xlsx,
+)
 from .evidence_store import EvidenceStore, EvidenceStoreError
 from .org_directory import (
     BRANCH_SEED,
@@ -35,6 +42,7 @@ from .org_directory import (
     coverage_stats,
     get_seed_branch,
 )
+from .qaip import build_qaip, qaip_hash, render_qaip_docx
 from .workflow import (
     available_actions,
     canonical_hash,
@@ -1686,6 +1694,126 @@ class AuditRepository:
     # ------------------------------------------------------------------ #
     # Demo data (explicitly requested only)
     # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    # QAIP metrics and IIA Standards conformance
+    # ------------------------------------------------------------------ #
+    def qaip(self, actor: Actor, period: str = "") -> dict[str, Any]:
+        """Quality metrics computed from everything this actor may see."""
+        self._require(actor, "view_qaip", "qaip.view")
+        try:
+            period_key = normalize_period(period)
+        except ValueError as exc:
+            raise AuditError(str(exc), code="bad_period", status=422) from None
+        label, _start, _end = period_bounds(period_key)
+        data = build_qaip(
+            self.list_findings(actor),
+            self.list_engagements(actor),
+            self.list_tickets(actor),
+            self.list_evidence(actor),
+            period_label=label,
+            actor_label=f"{actor.username} ({actor.role_label or actor.role})",
+        )
+        data["period"] = period_key
+        data["qaip_hash"] = qaip_hash(data)
+        self._log(actor, "QAIP_VIEWED", period_key, f"score={data['overall_score']}")
+        return data
+
+    def render_qaip(self, actor: Actor, period: str = "") -> tuple[bytes, dict[str, Any]]:
+        data = self.qaip(actor, period)
+        content = render_qaip_docx(data)
+        data["docx_sha256"] = hashlib.sha256(content).hexdigest()
+        self._log(actor, "QAIP_DOCX", data.get("period", ""), f"sha256={data['docx_sha256'][:16]}")
+        return content, data
+
+    # ------------------------------------------------------------------ #
+    # Consolidated audit report (enterprise / district / branch)
+    # ------------------------------------------------------------------ #
+    def consolidated_report(
+        self,
+        actor: Actor,
+        period: str = "",
+        scope_mode: str = "enterprise",
+        scope_target: str = "",
+    ) -> dict[str, Any]:
+        self._require(actor, "export_consolidated", "report.consolidated")
+        try:
+            period_key = normalize_period(period)
+        except ValueError as exc:
+            raise AuditError(str(exc), code="bad_period", status=422) from None
+        mode = str(scope_mode or "enterprise").strip().lower()
+        if mode not in {"enterprise", "district", "branch"}:
+            raise AuditError("Scope must be enterprise, district or branch.", code="bad_scope", status=422)
+        target = str(scope_target or "").strip().upper()
+
+        if mode == "district":
+            if not target:
+                raise AuditError("Choose a district for a district report.", code="bad_scope", status=422)
+            if not self.can_access_branch(actor, f"{target}-001") and scope_of(actor)["mode"] != "all":
+                self._deny(actor, "report.consolidated", f"district {target} outside scope")
+                raise AuditAccessError(f"Your scope does not include district {target}.")
+            label = f"District {target}"
+        elif mode == "branch":
+            if not target:
+                raise AuditError("Choose a branch for a branch report.", code="bad_scope", status=422)
+            if not self.can_access_branch(actor, target):
+                self._deny(actor, "report.consolidated", f"branch {target} outside scope")
+                raise AuditAccessError(f"Your scope does not include branch {target}.")
+            label = f"Branch {branch_label(target)}"
+        else:
+            mode, target = "enterprise", ""
+            scope = scope_of(actor)
+            label = "Enterprise — " + scope_label(scope)
+
+        qaip_data: dict[str, Any] = {}
+        if actor.can("view_qaip"):
+            try:
+                qaip_data = self.qaip(actor, period_key)
+            except (AuditError, AuditAccessError):  # pragma: no cover - defensive
+                qaip_data = {}
+
+        data = build_consolidated_data(
+            actor_label=f"{actor.username} ({actor.role_label or actor.role})",
+            period_key=period_key,
+            findings=self.list_findings(actor),
+            branches=self.list_branches(actor, include_stats=False),
+            districts=self.list_districts(actor),
+            tickets=self.list_tickets(actor),
+            engagements=self.list_engagements(actor),
+            evidence=self.list_evidence(actor),
+            qaip=qaip_data,
+            scope_label=label,
+            scope_mode=mode,
+            scope_target=target,
+        )
+        self._log(
+            actor,
+            "REPORT_CONSOLIDATED",
+            f"{period_key} {mode}{(':' + target) if target else ''}",
+            f"hash={data['consolidated_hash'][:16]}",
+        )
+        return data
+
+    def render_consolidated(
+        self,
+        actor: Actor,
+        period: str = "",
+        scope_mode: str = "enterprise",
+        scope_target: str = "",
+        fmt: str = "docx",
+    ) -> tuple[bytes, dict[str, Any], str]:
+        data = self.consolidated_report(actor, period, scope_mode, scope_target)
+        kind = str(fmt or "docx").lower()
+        if kind == "xlsx":
+            content = render_consolidated_xlsx(data)
+            data["xlsx_sha256"] = hashlib.sha256(content).hexdigest()
+        else:
+            kind = "docx"
+            content = render_consolidated_docx(data)
+            data["docx_sha256"] = hashlib.sha256(content).hexdigest()
+        filename = filename_for(data, kind)
+        self._log(actor, f"REPORT_CONSOLIDATED_{kind.upper()}", filename, f"sha256={hashlib.sha256(content).hexdigest()[:16]}")
+        return content, data, filename
+
     def seed_demo(self, actor: Actor) -> dict[str, Any]:
         """Create a small, clearly-labelled demo dataset for acceptance testing."""
         self._require(actor, "manage_audit_plan", "demo.seed")
