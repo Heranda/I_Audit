@@ -235,6 +235,16 @@ def _today() -> date:
 # --------------------------------------------------------------------------- #
 
 
+def _severity_phrase(sev: dict[str, Any], bands: tuple[str, ...] = ("critical", "high", "medium")) -> str:
+    """'8 critical, 25 high and 12 medium findings' — only the bands that are populated."""
+    parts = [f"{int(sev.get(band) or 0)} {band}" for band in bands if int(sev.get(band) or 0)]
+    if not parts:
+        return "no critical, high or medium findings"
+    if len(parts) == 1:
+        return f"{parts[0]} finding{'s' if not parts[0].startswith('1 ') else ''}"
+    return _listing(parts, limit=3) + f" finding{'s' if sum(int(sev.get(b) or 0) for b in bands) != 1 else ''}"
+
+
 def board_key_messages(pack: dict[str, Any]) -> list[dict[str, str]]:
     """The three to five messages the Committee should leave the room with."""
     cur = pack.get("current", {}) or {}
@@ -246,8 +256,7 @@ def board_key_messages(pack: dict[str, Any]) -> list[dict[str, str]]:
     top = pack.get("top_exposure") or []
     if (sev.get("critical", 0) or sev.get("high", 0)) or top:
         headline = (
-            f"{sev.get('critical', 0)} critical and {sev.get('high', 0)} high findings carry "
-            f"{money(cur.get('exposure_etb'))} of quantified exposure"
+            f"{_severity_phrase(sev)} carry {money(cur.get('exposure_etb'))} of quantified exposure"
         )
         if top:
             leaders = "; ".join(

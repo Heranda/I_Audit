@@ -1246,13 +1246,28 @@ def export_management_report_docx(
     p_ex = doc.add_paragraph(exec_text)
     p_ex.paragraph_format.space_after = Pt(8)
 
+    # The most severe band actually present, so the commentary never talks about an empty band.
+    band_label = "High" if high_cnt else ("Medium" if med_cnt else ("Low" if low_cnt else "Medium"))
+    band_raised = high_cnt if high_cnt else (med_cnt if med_cnt else low_cnt)
+    band_unrect = sum(
+        1 for f in findings if f.severity == band_label and f.status != "Rectified"
+    )
+
+    h_read = doc.add_paragraph()
+    h_read.paragraph_format.space_before = Pt(10)
+    h_read.paragraph_format.keep_with_next = True
+    r_read = h_read.add_run("How to read this report")
+    r_read.bold = True
+    r_read.font.size = Pt(11.5)
+    r_read.font.color.rgb = NAVY_RGB
+
     interpretation = [
         (
-            f"How to read this report. The summary above is deliberately factual: {total} observation(s), the "
-            f"severity split, the rectification rate and the quantified exposure. What matters is the "
-            f"combination. {len(high_unrect)} High-risk observation(s) remain unrectified out of {high_cnt} "
-            f"raised, and those are the items that can convert into loss, a regulatory finding or a fraud in "
-            "the next cycle if the action plan slips."
+            f"The summary above is deliberately factual: {total} observation(s), the severity split, the "
+            f"rectification rate and the quantified exposure. What matters is the combination. {band_unrect} "
+            f"{band_label}-risk observation(s) remain unrectified out of {band_raised} raised, and those are the "
+            "items that can convert into loss, a regulatory finding or a fraud in the next cycle if the action "
+            "plan slips."
         ),
         (
             f"The rectification rate of {rect_pct:.1f}% measures findings closed against evidence, not "

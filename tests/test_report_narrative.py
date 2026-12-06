@@ -17,6 +17,7 @@ from src.audit_engine import AuditReport
 from src.report_narrative import (
     AGEING_EXPLANATION,
     METHOD_STEPS,
+    _severity_phrase,
     RATING_EXPLANATION,
     SEVERITY_EXPLANATION,
     ageing_commentary,
@@ -110,7 +111,7 @@ def test_board_messages_reflect_the_data() -> None:
     messages = board_key_messages(pack)
     assert 3 <= len(messages) <= 5
     joined = " ".join(m["headline"] + " " + m["body"] for m in messages)
-    assert "1 critical and 2 high findings" in joined
+    assert "1 critical, 2 high and 3 medium findings" in joined
     assert "Dual custody bypassed" in joined
     assert "3 management action(s) are past their agreed target date" in joined
     assert "TKT-2026-0007" in joined
@@ -121,6 +122,17 @@ def test_board_messages_reflect_the_data() -> None:
     assert any("Approve escalation of the 3 overdue" in a for a in asks)
     assert any("critical finding(s) individually" in a for a in asks)
     assert asks[-1].startswith("Confirm that this pack may be locked")
+
+
+def test_severity_phrase_only_names_populated_bands() -> None:
+    assert _severity_phrase({"critical": 0, "high": 3, "medium": 9}) == "3 high and 9 medium findings"
+    assert _severity_phrase({"critical": 1, "high": 0, "medium": 0}) == "1 critical finding"
+    assert _severity_phrase({"critical": 0, "high": 1, "medium": 0}) == "1 high finding"
+    assert (
+        _severity_phrase({"critical": 10, "high": 25, "medium": 12})
+        == "10 critical, 25 high and 12 medium findings"
+    )
+    assert _severity_phrase({}) == "no critical, high or medium findings"
 
 
 def test_section_commentary_is_data_driven() -> None:
