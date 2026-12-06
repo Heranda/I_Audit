@@ -889,3 +889,74 @@ def test_demo_dataset_cannot_be_seeded_outside_the_officer_scope(tmp_path: Path)
     with pytest.raises(AuditAccessError):
         repo.seed_demo(district_only)
     assert repo.list_findings(district_only) == []
+
+
+# --------------------------------------------------------------------------- #
+# 10. Adding a Branch Operation Auditor with a real branch scope
+# --------------------------------------------------------------------------- #
+
+
+def test_scope_parser_reads_units_districts_and_branches() -> None:
+    from src.security import parse_user_scope
+
+    assert parse_user_scope("Bole Branch | ADE-002") == ("Bole Branch", [], ["ADE-002"])
+    assert parse_user_scope("Bole Branch | ADE-002, ADE-005") == (
+        "Bole Branch",
+        [],
+        ["ADE-002", "ADE-005"],
+    )
+    assert parse_user_scope("District Office | ADE,ADW") == ("District Office", ["ADE", "ADW"], [])
+    assert parse_user_scope("Head Office") == ("Head Office", [], [])
+    assert parse_user_scope("") == ("", [], [])
+    # garbage tokens are ignored rather than stored
+    assert parse_user_scope("Unit | , ,ADE-002 , ???") == ("Unit", [], ["ADE-002"])
+
+
+def test_branch_auditor_sees_only_the_branches_they_are_given(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "scope.db")
+    access = AccessController(allowed_user_ids={7001}, admin_user_ids=set())
+    access.upsert_dynamic_user(
+        7001,
+        role="branch_auditor",
+        label="Abebe Kebede",
+        unit="Bole Branch",
+        branches=["ADE-002"],
+    )
+    access.load_role_permissions({})
+    info = access.get_user_role_info(7001)
+    admin = _actor(9001, "admin", is_admin=True)
+
+    scoped = Actor(
+        user_id=7001,
+        username="abebe",
+        role=info["role"],
+        role_label=info["role_label"],
+        is_admin=bool(info["is_admin"]),
+        permissions=dict(info["permissions"]),
+        districts=list(info["districts"]),
+        branches=list(info["branches"]),
+    )
+    assert scope_of(scoped)["mode"] == "branches"
+
+    visible = repo.list_branches(scoped)
+    assert [b["code"] for b in visible] == ["ADE-002"]
+    assert len(repo.list_branches(admin)) == 30
+
+    # and the finding register is scoped the same way
+    lead = _actor(2001, "audit_team_leader", districts=["ADE"])
+    engagement = repo.create_engagement(lead, "ADE-002", period="2026-10")
+    repo.transition_engagement(lead, engagement["engagement_id"], "start")
+    repo.create_finding(
+        scoped,
+        engagement["engagement_id"],
+        {"finding_title": "Vault limit exceeded", "audit_area": "Cash Management", "severity": "High"},
+    )
+    assert len(repo.list_findings(scoped)) == 1
+    other = Actor(
+        user_id=7002,
+        username="other",
+        role="branch_auditor",
+        permissions=dict(info["permissions"]),
+        branches=["ADE-003"],
+    )
+    assert repo.list_findings(other) == []

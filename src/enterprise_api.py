@@ -212,6 +212,8 @@ class _EnterpriseBase(tornado.web.RequestHandler):
         for key, value in (extra_headers or {}).items():
             self.set_header(key, value)
         self.set_header("X-Sent-To-Chat", "1" if result.get("sent") else "0")
+        if not result.get("sent") and result.get("reason"):
+            self.set_header("X-Chat-Error", str(result["reason"])[:180])
         self.set_header("Content-Type", mime)
         self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.finish(data)

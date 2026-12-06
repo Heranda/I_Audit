@@ -34,7 +34,7 @@ data, not code.
 | Quality assurance (QAIP) | none | **10 quality metrics** computed from the register + **all 52 IIA 2024 Standards mapped** with evidence and support level |
 | Management / Board sign-in | Telegram only | **email + password + TOTP 2FA** web identities with server-side sessions, lockout and audit trail |
 
-Test coverage: `tests/test_enterprise_governance.py` (21 tests),
+Test coverage: `tests/test_enterprise_governance.py` (23 tests),
 `tests/test_evidence_and_board_pack.py` (8 tests),
 `tests/test_identity_and_consolidated.py` (10 tests) and
 `tests/test_report_narrative.py` (8 tests) and `tests/test_delivery.py` (18 tests) — scope isolation,
@@ -331,6 +331,15 @@ auditor can sign it, and a supervisor can re-perform it.
 ---
 
 ---
+
+## 8g. Adding an officer with a real scope
+
+`/add_user <telegram_id> <role> <Name> | <Unit> | <scope>` records the role **and** the
+district/branch codes the role may see, because a branch role without scope is a
+signed-in officer with an empty register. `security.parse_user_scope` parses the third
+segment (`ADE-002` → branch, `ADE` → district), the bot echoes the recorded scope back,
+and it warns explicitly when a scoped role was created without one. The same fields are
+on the Users & Access form, so either route produces the same record.
 
 ## 8g. Delivery — every export reaches the officer, on every platform
 

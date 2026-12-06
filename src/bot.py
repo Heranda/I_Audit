@@ -55,6 +55,7 @@ from .security import (
     SUPPORTED_DOC_EXTENSIONS,
     AccessController,
     normalize_role_code,
+    parse_user_scope,
     sanitize_doc_filename,
     sanitize_pdf_filename,
     secure_delete_file,
@@ -784,9 +785,12 @@ class AuditTelegramBot:
         if not args or not args[0].isdigit():
             await update.effective_message.reply_text(
                 "Usage:\n"
-                "• <code>/add_user 123456789 branch_auditor Full Name | Branch Name</code>\n"
-                "• <code>/add_user 987654321 ho_kyc_auditor Full Name | Unit</code>\n"
-                "• <code>/add_user 555666777 chief_audit_officer Full Name</code>",
+                "• <code>/add_user 123456789 branch_auditor Abebe Kebede | Bole Branch | ADE-002</code>\n"
+                "• <code>/add_user 123456789 branch_auditor Abebe Kebede | Bole Branch | ADE-002,ADE-005</code>\n"
+                "• <code>/add_user 987654321 district_auditor Sara Ali | District Office | ADE</code>\n"
+                "• <code>/add_user 555666777 chief_audit_officer Dawit M.</code>\n"
+                "\nThe third segment is the scope: branch codes (ADE-002) and/or district codes (ADE). "
+                "A branch or district role with no scope sees no branches.",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -800,12 +804,23 @@ class AuditTelegramBot:
                 rest_parts = rest_parts[1:]
         raw_rest = " ".join(rest_parts).strip()
         if "|" in raw_rest:
-            label, unit = [p.strip() for p in raw_rest.split("|", 1)]
+            head, _, scope_text = raw_rest.partition("|")
+            label = head.strip()
+            unit, scope_districts, scope_branches = parse_user_scope(f"{label} | {scope_text}")
         else:
-            label, unit = raw_rest, ""
+            label, scope_districts, scope_branches = raw_rest, [], []
+            unit = ""
         actor_uid = update.effective_user.id if update.effective_user else 0
         try:
-            rec = self.access.upsert_dynamic_user(target_uid, role=role, label=label, added_by=actor_uid, unit=unit)
+            rec = self.access.upsert_dynamic_user(
+                target_uid,
+                role=role,
+                label=label,
+                added_by=actor_uid,
+                unit=unit,
+                districts=scope_districts,
+                branches=scope_branches,
+            )
             await asyncio.to_thread(self.store.save_rbac_users, self.access.export_dynamic_users())
             self._log_persistent(update, "RBAC_ADD_USER", f"uid={target_uid} role={rec['role']} unit={unit or '-'}")
         except Exception as exc:
@@ -816,10 +831,23 @@ class AuditTelegramBot:
         adm_badge = " (Additional Admin 👑)" if rec.get("is_admin") else ""
         lbl_txt = f" ({html.escape(rec['label'])})" if rec["label"] else ""
         unit_txt = f"\nUnit / Scope: <b>{html.escape(rec['unit'])}</b>" if rec.get("unit") else ""
+        scope_bits = []
+        if rec.get("districts"):
+            scope_bits.append("districts " + ", ".join(html.escape(d) for d in rec["districts"]))
+        if rec.get("branches"):
+            scope_bits.append("branches " + ", ".join(html.escape(b) for b in rec["branches"]))
+        scope_txt = f"\nSees: <b>{' · '.join(scope_bits)}</b>" if scope_bits else ""
+        no_scope_warning = ""
+        if not scope_bits:
+            no_scope_warning = (
+                "\n\n⚠️ <b>No scope set</b> — this role will see no branches until you add district or "
+                "branch codes, e.g. <code>/add_user "
+                f"{target_uid} {rec['role']} {html.escape(rec['label'] or 'Name')} | Unit | ADE-002</code>"
+            )
         await update.effective_message.reply_text(
             f"✅ <b>Access Granted:</b> <code>{target_uid}</code>{lbl_txt}\n"
-            f"Role: <b>{html.escape(spec['label'])}</b>{adm_badge}{unit_txt}\n"
-            "<i>Active immediately and saved permanently.</i>",
+            f"Role: <b>{html.escape(spec['label'])}</b>{adm_badge}{unit_txt}{scope_txt}\n"
+            "<i>Active immediately and saved permanently.</i>" + no_scope_warning,
             parse_mode=ParseMode.HTML,
         )
 

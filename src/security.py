@@ -799,3 +799,37 @@ def verify_telegram_init_data(
 
     username = str(user_obj.get("username") or user_obj.get("first_name") or f"user_{uid}").strip()
     return {"user_id": uid, "username": username, "auth_date": auth_date}
+
+_DISTRICT_RE = __import__("re").compile(r"^[A-Z]{2,4}$")
+_BRANCH_RE = __import__("re").compile(r"^[A-Z]{2,4}-\d{1,4}$")
+
+
+def parse_user_scope(raw: str) -> tuple[str, list[str], list[str]]:
+    """Split an ``/add_user`` scope tail into ``(unit, districts, branches)``.
+
+    Accepts the third ``|`` segment (or a bare comma list)::
+
+        "Bole Branch | ADE-002,ADE-005"   ->  ("Bole Branch", [], ["ADE-002", "ADE-005"])
+        "Head Office | ADE,ADW"           ->  ("Head Office", ["ADE", "ADW"], [])
+        "Bole Branch"                     ->  ("Bole Branch", [], [])
+
+    Branch codes look like ``ADE-002``; anything without a dash is a district code.
+    """
+
+    text = str(raw or "").strip()
+    if not text:
+        return "", [], []
+    parts = [p.strip() for p in text.split("|")]
+    unit = parts[0][:80] if parts else ""
+    scope_text = parts[1] if len(parts) > 1 else ""
+    districts: list[str] = []
+    branches: list[str] = []
+    for token in scope_text.replace(";", ",").split(","):
+        code = token.strip().upper()
+        if not code:
+            continue
+        if _BRANCH_RE.match(code):
+            branches.append(code)
+        elif _DISTRICT_RE.match(code):
+            districts.append(code)
+    return unit, districts, branches
