@@ -53,6 +53,10 @@ workflow for a **30-branch / 3-district pilot**:
 - **Board Audit Committee / NBE pack** — one-click `.docx` pack (heatmap, systemic
   patterns, ageing, NBE summary) computed from the register, with **period locking**
   that freezes the snapshot and its hash in the audit trail.
+- **Deliverables that actually arrive** — every export button works in a desktop
+  browser and inside Telegram: the file is sent into the chat by the bot *and* saved
+  to the device where the client allows it, with single-artifact, short-lived
+  download links so no passcode is ever pasted into a URL.
 - **Reports that explain themselves** — every table in the Board and management
   reports is followed by deterministic commentary (what it shows, why it moved,
   what it implies, what is asked), with key messages, an explicit list of decisions

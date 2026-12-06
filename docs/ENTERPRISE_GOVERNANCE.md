@@ -34,10 +34,10 @@ data, not code.
 | Quality assurance (QAIP) | none | **10 quality metrics** computed from the register + **all 52 IIA 2024 Standards mapped** with evidence and support level |
 | Management / Board sign-in | Telegram only | **email + password + TOTP 2FA** web identities with server-side sessions, lockout and audit trail |
 
-Test coverage: `tests/test_enterprise_governance.py` (19 tests),
+Test coverage: `tests/test_enterprise_governance.py` (21 tests),
 `tests/test_evidence_and_board_pack.py` (8 tests),
 `tests/test_identity_and_consolidated.py` (10 tests) and
-`tests/test_report_narrative.py` (7 tests) — scope isolation,
+`tests/test_report_narrative.py` (8 tests) and `tests/test_delivery.py` (18 tests) — scope isolation,
 maker-checker, lock immutability, tamper detection, SoD on remediation, durability
 across restarts, HTTP API authorisation, the redaction round-trip, password/TOTP
 correctness (RFC 6238 vector, replay, lockout, idle expiry), QAIP arithmetic and
@@ -327,6 +327,41 @@ What the reports now contain, beyond the tables:
 
 The narrative is deliberately template-driven rather than model-written: an
 auditor can sign it, and a supervisor can re-perform it.
+
+---
+
+---
+
+## 8g. Delivery — every export reaches the officer, on every platform
+
+A generated file is only useful if it arrives. The platform therefore treats
+delivery as part of the render:
+
+| Platform | What happens when an export button is pressed |
+|---|---|
+| Desktop browser / web identity | the artifact is fetched with the session and saved to the device |
+| Telegram Desktop, Android, iOS | the artifact is **sent into the chat by the bot** *and* offered to the client's own downloader; the chat copy is the guaranteed path because an in-app WebView cannot always write to the file system |
+| Any client with a session-less link | `POST /api/download-link` mints a 15-minute HMAC token bound to **one** artifact spec, so `Telegram.WebApp.downloadFile` (and a pasted link) can fetch it without a passcode |
+
+Design rules the implementation holds to:
+
+* **One artifact, one token.** A token for `Board pack · 2026-Q4 · docx` is refused for
+  any other period, format or report (`delivery.normalise_spec` canonicalises the spec
+  and the handler compares it before authorising).
+* **Tokens are signed with the deployment's own secrets**, so a link dies with the
+  instance and cannot be replayed elsewhere.
+* **A failed chat upload never loses the file.** `send_to_chat="both"` returns the bytes
+  with `X-Sent-To-Chat: 0` and the reason in `X-Chat-Error`, and the app saves the file
+  locally; `send_to_chat="chat"` returns a JSON error explaining why.
+* **Every delivery is logged** (`EXPORT_*`, `EXPORT_CHAT`) with the filename and byte
+  count, so the trail shows what left the system and where it went.
+* **No endpoint accepts a download link unless it declares an artifact spec** — the base
+  handler refuses `?t=` on anything that does not opt in.
+
+Covered surfaces: working paper `.docx`, 14-sheet master `.xlsx`, formal management
+report `.docx`, batch exports, `.xlsx → .docx` conversion, consolidated report
+`.docx`/`.xlsx` (enterprise, district, branch), Board pack `.docx`, QAIP report
+`.docx`, and evidence downloads.
 
 ---
 

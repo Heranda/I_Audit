@@ -1486,6 +1486,114 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     return h;
   }
 
+  // ======================================================================
+  // DELIVERY — every export reaches the officer on every platform.
+  //   * browser / web identity ......... saves the file to the device
+  //   * Telegram ....................... sends the file into the chat AND
+  //                                     saves it where the client allows
+  // ======================================================================
+  function tgApp() {
+    return (typeof tg !== "undefined" && tg) ? tg : null;
+  }
+  function inTelegramApp() {
+    const t = tgApp();
+    return !!tgInitData || !!(t && t.initData);
+  }
+  function notice(msg) {
+    const t = tgApp();
+    if (t && typeof t.showAlert === "function") { try { t.showAlert(msg); return; } catch { /* fall through */ } }
+    alert(msg);
+  }
+  function saveBytesResponse(resp, fallbackName) {
+    const disp = resp.headers.get("Content-Disposition") || "";
+    const m = disp.match(/filename="([^"]+)"/);
+    const fname = m ? m[1] : fallbackName;
+    return resp.blob().then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+      return fname;
+    });
+  }
+  async function tgNativeSave(spec, filename) {
+    const t = tgApp();
+    if (!t || typeof t.downloadFile !== "function") return false;
+    try {
+      const resp = await fetch("/api/download-link", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ spec, filename }),
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      const abs = new URL(data.url, window.location.origin).toString();
+      t.downloadFile({ url: abs, file_name: data.filename || filename }, accepted => {
+        if (accepted === false) notice("Telegram could not start the download — the file is already in this chat.");
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  // GET artifact: chat copy (Telegram) + device copy, always at least one of them.
+  async function deliverArtifact(url, opts = {}) {
+    const chatWanted = inTelegramApp();
+    const sep = url.includes("?") ? "&" : "?";
+    const resp = await fetch(chatWanted ? `${url}${sep}deliver=both` : url, { headers: authHeaders() });
+    if (!resp.ok) {
+      let msg = `Generation failed (${resp.status})`;
+      try { const d = await resp.json(); msg = d.error || msg; } catch { /* binary error */ }
+      throw new Error(msg);
+    }
+    const sentToChat = resp.headers.get("X-Sent-To-Chat") === "1";
+    const chatError = resp.headers.get("X-Chat-Error") || "";
+    let fname = opts.fallbackName || "download.bin";
+    try { fname = await saveBytesResponse(resp, fname); } catch { /* WebView blocked the save */ }
+    if (chatWanted) await tgNativeSave(url, fname);
+    return { filename: fname, sentToChat, chatError, chatWanted };
+  }
+  function deliveryMessage(result) {
+    if (result.chatWanted && result.sentToChat) {
+      return `✅ ${result.filename}\n\nSent to this chat and saved on your device.`;
+    }
+    if (result.chatWanted) {
+      return `✅ ${result.filename}\n\nSaved on your device.` +
+        (result.chatError ? ` Chat copy not sent: ${result.chatError}` : "");
+    }
+    return "";
+  }
+  // POST export (analyzer / batch / xlsx→report): one request, both destinations.
+  async function deliverExport(reports, format, chatOnly = false) {
+    if (!reports.length) throw new Error("No findings to export.");
+    const inTg = inTelegramApp();
+    const mode = chatOnly ? "chat" : (inTg ? "both" : false);
+    const resp = await fetch("/api/export", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ format, reports, send_to_chat: mode, metadata: getExportMetadata() }),
+    });
+    if (chatOnly) {
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) throw new Error(data.error || "Failed to send to chat");
+      return { filename: data.filename, sentToChat: true, chatWanted: true, chatOnly: true };
+    }
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error(data.error || "Export failed");
+    }
+    const sentToChat = resp.headers.get("X-Sent-To-Chat") === "1";
+    const chatError = resp.headers.get("X-Chat-Error") || "";
+    const fallback = `Audit_Export.${format.includes("xlsx") ? "xlsx" : "docx"}`;
+    const fname = await saveBytesResponse(resp, fallback);
+    return { filename: fname, sentToChat, chatError, chatWanted: inTg };
+  }
+
   let cloudBatch = [];
   function batchKey() {
     return `bank_audit_batch_v1_${session.user_id || "desktop"}`;
@@ -1828,50 +1936,24 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   }
 
   async function doExport(reports, format, sendToChat) {
-    if (!reports.length) { alert("No findings to export."); return; }
+    if (!reports || !reports.length) { notice("No findings to export yet — analyse an observation first."); return; }
     const toast = $("batchExportStatus");
-    if (format === "mgmt_docx" && toast && !$("pane-batch").classList.contains("hidden")) {
-      toast.textContent = "⏳ Building Formal Management Audit Report (.docx)...";
+    if (toast) {
+      toast.textContent = sendToChat ? "⏳ Sending to your chat…" : "⏳ Building the file…";
       toast.classList.remove("hidden");
     }
     try {
-      const resp = await fetch("/api/export", {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          format,
-          reports,
-          send_to_chat: sendToChat,
-          metadata: getExportMetadata(),
-        }),
-      });
-      if (sendToChat) {
-        const data = await resp.json();
-        if (!resp.ok) alert(data.error || "Failed to send to chat");
-        else if (tg?.showAlert) tg.showAlert(`Sent ${data.filename} to your Telegram chat!`);
-        else alert(`Sent ${data.filename} to your Telegram chat!`);
-        return;
-      }
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        alert(data.error || "Export failed");
-        return;
-      }
-      const blob = await resp.blob();
-      const disp = resp.headers.get("Content-Disposition") || "";
-      const m = disp.match(/filename="([^"]+)"/);
-      const extFallback = format.includes("xlsx") ? "xlsx" : "docx";
-      const fname = m ? m[1] : `Audit_Export.${extFallback}`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fname;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      const result = await deliverExport(reports, format, !!sendToChat);
+      const message = result.chatOnly
+        ? `✅ ${result.filename} sent to this chat.`
+        : deliveryMessage(result);
+      if (message) notice(message);
+      if (toast) toast.textContent = `✅ ${result.filename}`;
+    } catch (e) {
+      if (toast) toast.textContent = `❌ ${e.message}`;
+      notice(`❌ ${e.message}`);
     } finally {
-      if (toast) toast.classList.add("hidden");
+      setTimeout(() => { if (toast) toast.classList.add("hidden"); }, 6000);
     }
   }
 
@@ -1954,7 +2036,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           filename: file.name,
           content_base64: b64,
           metadata: getExportMetadata(),
-          send_to_chat: pendingXlsxSendToChat,
+          send_to_chat: pendingXlsxSendToChat ? "chat" : (inTelegramApp() ? "both" : false),
         }),
       });
       if (pendingXlsxSendToChat) {
@@ -1967,19 +2049,12 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         const data = await resp.json().catch(() => ({}));
         throw new Error(data.error || "Conversion failed");
       }
-      const blob = await resp.blob();
-      const disp = resp.headers.get("Content-Disposition") || "";
-      const m = disp.match(/filename="([^"]+)"/);
-      const fname = m ? m[1] : "Formal_Management_Audit_Report.docx";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fname;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      status.textContent = `✅ Generated & downloaded ${fname}`;
+      const sentToChat = resp.headers.get("X-Sent-To-Chat") === "1";
+      const chatError = resp.headers.get("X-Chat-Error") || "";
+      const fname = await saveBytesResponse(resp, "Formal_Management_Audit_Report.docx");
+      status.textContent = sentToChat
+        ? `✅ ${fname} sent to your chat and saved.`
+        : `✅ Generated & downloaded ${fname}${chatError ? ` (chat copy not sent: ${chatError})` : ""}`;
     } catch (err) {
       status.textContent = `❌ ${err.message}`;
     }
@@ -3297,20 +3372,12 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   }
 
   async function downloadEvidence(id, filename) {
+    const spec = `/api/evidence?id=${encodeURIComponent(id)}&download=1`;
     try {
-      const resp = await fetch(`/api/evidence?id=${encodeURIComponent(id)}&download=1`, { headers: authHeaders() });
-      if (!resp.ok) {
-        let msg = `Download failed (${resp.status})`;
-        try { const d = await resp.json(); msg = d.error || msg; } catch {}
-        throw new Error(msg);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = filename || "evidence.bin";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-    } catch (e) { alert(e.message); }
+      const result = await deliverArtifact(spec, { fallbackName: filename || "evidence.bin" });
+      const message = deliveryMessage(result);
+      if (message) notice(message);
+    } catch (e) { notice(`❌ ${e.message}`); }
   }
 
   async function verifyEvidence(id) {
@@ -3446,20 +3513,11 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   async function downloadPack() {
     const period = ($("packPeriod").value || "").trim() || defaultPeriod();
     try {
-      const resp = await fetch(`/api/board-pack?period=${encodeURIComponent(period)}&format=docx`, { headers: authHeaders() });
-      if (!resp.ok) {
-        let msg = `Pack generation failed (${resp.status})`;
-        try { const d = await resp.json(); msg = d.error || msg; } catch {}
-        throw new Error(msg);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `Board_Audit_Committee_Report_${period}.docx`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      regStatus("packStatus", `✅ Pack for ${period} downloaded.${resp.headers.get("X-Pack-SHA256") ? " Hash " + resp.headers.get("X-Pack-SHA256").slice(0, 16) + "…" : ""}`);
+      regStatus("packStatus", "⏳ Rendering the pack…");
+      const result = await deliverArtifact(`/api/board-pack?period=${encodeURIComponent(period)}&format=docx`, {
+        fallbackName: `Board_Audit_Committee_Report_${period}.docx`,
+      });
+      regStatus("packStatus", `✅ ${result.filename}${result.sentToChat ? " — sent to your chat too." : ""}`);
     } catch (e) { regStatus("packStatus", `❌ ${e.message}`, false); }
   }
 
@@ -3905,41 +3963,24 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const period = ($("reportPeriod").value.trim() || defaultPeriod());
     const { scope, target } = reportScopeValue();
     const qs = `period=${encodeURIComponent(period)}&scope=${scope}${target ? `&target=${encodeURIComponent(target)}` : ""}&format=${fmt}`;
+    const suffix = target ? `_${target}` : "";
     try {
-      const resp = await fetch(`/api/consolidated?${qs}`, { headers: authHeaders() });
-      if (!resp.ok) {
-        let msg = `Report generation failed (${resp.status})`;
-        try { const d = await resp.json(); msg = d.error || msg; } catch {}
-        throw new Error(msg);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const suffix = target ? `_${target}` : "";
-      a.href = url;
-      a.download = `Consolidated_Audit_Report_${period}${suffix}.${fmt}`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      regStatus("reportStatus", `✅ ${fmt.toUpperCase()} downloaded.${resp.headers.get("X-Report-SHA256") ? " Hash " + resp.headers.get("X-Report-SHA256").slice(0, 16) + "…" : ""}`);
+      regStatus("reportStatus", "⏳ Rendering the consolidated report…");
+      const result = await deliverArtifact(`/api/consolidated?${qs}`, {
+        fallbackName: `Consolidated_Audit_Report_${period}${suffix}.${fmt}`,
+      });
+      regStatus("reportStatus", `✅ ${result.filename}${result.sentToChat ? " — sent to your chat too." : ""}`);
     } catch (e) { regStatus("reportStatus", `❌ ${e.message}`, false); }
   }
 
   async function downloadQaip() {
     const period = ($("reportPeriod").value.trim() || defaultPeriod());
     try {
-      const resp = await fetch(`/api/qaip?period=${encodeURIComponent(period)}&format=docx`, { headers: authHeaders() });
-      if (!resp.ok) {
-        let msg = `QAIP generation failed (${resp.status})`;
-        try { const d = await resp.json(); msg = d.error || msg; } catch {}
-        throw new Error(msg);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = `QAIP_Report_${period}.docx`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      regStatus("reportStatus", "✅ QAIP report downloaded.");
+      regStatus("reportStatus", "⏳ Rendering the QAIP report…");
+      const result = await deliverArtifact(`/api/qaip?period=${encodeURIComponent(period)}&format=docx`, {
+        fallbackName: `QAIP_Report_${period}.docx`,
+      });
+      regStatus("reportStatus", `✅ ${result.filename}${result.sentToChat ? " — sent to your chat too." : ""}`);
     } catch (e) { regStatus("reportStatus", `❌ ${e.message}`, false); }
   }
 

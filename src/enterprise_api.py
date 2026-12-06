@@ -24,6 +24,7 @@ from .audit_repository import (
     scope_label,
     scope_of,
 )
+from .delivery import DeliveryError, send_document, normalise_spec, sign_download, verify_download
 from .org_directory import pilot_summary
 from .web_identity import SESSION_COOKIE, IdentityError, IdentityService
 
@@ -62,7 +63,80 @@ class _EnterpriseBase(tornado.web.RequestHandler):
         self.set_header("X-Content-Type-Options", "nosniff")
 
     # -- auth ---------------------------------------------------------------
+    def _passcode_identity(self) -> dict[str, Any]:
+        """Full-permission identity for the configured admin passcode (single-operator deployments)."""
+
+        return {
+            "mode": "passcode",
+            "user_id": 0,
+            "username": "admin_passcode",
+            "role": "admin",
+            "role_label": "System Admin",
+            "unit": "Head Office",
+            "districts": [],
+            "branches": [],
+            "is_admin": True,
+            "can_upload": True,
+            "permissions": {"__all__": True},
+        }
+
+    def _telegram_identity(self, user_id: int) -> dict[str, Any] | None:
+        """Rebuild the identity of a Telegram officer from the RBAC controller."""
+
+        access = self.access
+        if access is None or not access.is_authorized(user_id):
+            return None
+        info = access.get_user_role_info(user_id)
+        return {
+            "mode": "telegram",
+            "user_id": int(user_id),
+            "username": str(info.get("username") or f"user{user_id}"),
+            "role": info["role"],
+            "role_label": info["role_label"],
+            "unit": info.get("unit") or "",
+            "districts": list(info.get("districts") or []),
+            "branches": list(info.get("branches") or []),
+            "is_admin": bool(info.get("is_admin")),
+            "can_upload": bool(access.can_upload(user_id)),
+            "permissions": dict(info["permissions"]),
+        }
+
+    def _token_identity(self, action: str) -> dict[str, Any] | None:
+        """Authorise a one-artifact download link (``?t=…``) minted by /api/download-link."""
+
+        token = self.get_argument("t", "")
+        if not token:
+            return None
+        spec = self._artifact_spec()
+        if spec is None:
+            self.set_status(HTTPStatus.FORBIDDEN)
+            self.finish(json.dumps({"ok": False, "error": "This endpoint does not accept download links."}))
+            return {"__denied__": True}
+        try:
+            payload = verify_download(self.settings_obj, token, spec)
+        except DeliveryError as exc:
+            self.set_status(HTTPStatus.FORBIDDEN)
+            self.finish(json.dumps({"ok": False, "error": str(exc), "code": "bad_download_link"}))
+            return {"__denied__": True}
+        uid = int(payload.get("u") or 0)
+        identity = self._passcode_identity() if uid == 0 else self._telegram_identity(uid)
+        if identity is None:
+            self.set_status(HTTPStatus.FORBIDDEN)
+            self.finish(json.dumps({"ok": False, "error": "This download link is not valid any more."}))
+            return {"__denied__": True}
+        return identity
+
+    def _artifact_spec(self) -> str | None:
+        """Override in handlers whose output is downloadable by link token."""
+
+        return None
+
     def _identity(self, action: str) -> dict[str, Any] | None:
+        token_identity = self._token_identity(action)
+        if token_identity is not None:
+            if token_identity.get("__denied__"):
+                return None
+            return token_identity
         if self.repo is None or self._authorize is None:
             self.set_status(HTTPStatus.SERVICE_UNAVAILABLE)
             self.finish(json.dumps({"ok": False, "error": "Enterprise register is not initialised."}))
@@ -93,6 +167,75 @@ class _EnterpriseBase(tornado.web.RequestHandler):
     def _send(self, payload: dict[str, Any], status: int = 200) -> None:
         self.set_status(status)
         self.finish(json.dumps({"ok": True, **payload}, ensure_ascii=False, default=str))
+
+    async def _maybe_deliver(
+        self,
+        identity: dict[str, Any],
+        data: bytes,
+        filename: str,
+        caption: str,
+        mime: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        """Honour ``deliver=chat|both`` for a rendered artifact.
+
+        ``chat`` sends the file to the officer's Telegram chat and stops there;
+        ``both`` sends it *and* returns the bytes so the WebView can also save it.
+        """
+
+        mode = str(self.get_argument("deliver", "") or "").strip().lower()
+        if mode not in {"chat", "both"}:
+            for key, value in (extra_headers or {}).items():
+                self.set_header(key, value)
+            self.set_header("Content-Type", mime)
+            self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.finish(data)
+            return
+        uid = int(identity.get("user_id") or 0)
+        result = await send_document(self.bot, uid, data, filename, caption)
+        self.store_log(identity, "EXPORT_CHAT", f"{filename} ({len(data)} bytes)")
+        if mode == "chat":
+            self.set_header("Content-Type", "application/json; charset=utf-8")
+            self.finish(
+                json.dumps(
+                    {
+                        "ok": bool(result.get("sent")),
+                        "sent_to_chat": bool(result.get("sent")),
+                        "filename": filename,
+                        "reason": result.get("reason", ""),
+                        "error": result.get("reason", ""),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return
+        for key, value in (extra_headers or {}).items():
+            self.set_header(key, value)
+        self.set_header("X-Sent-To-Chat", "1" if result.get("sent") else "0")
+        self.set_header("Content-Type", mime)
+        self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.finish(data)
+
+    @staticmethod
+    def _actor_identity(actor: Any) -> dict[str, Any]:
+        payload = actor.to_dict() if hasattr(actor, "to_dict") else {}
+        return {
+            "user_id": int(payload.get("user_id") or 0),
+            "username": str(payload.get("username") or ""),
+            "role": str(payload.get("role") or ""),
+        }
+
+    def store_log(self, identity: dict[str, Any], action: str, detail: str) -> None:
+        try:
+            self.store.append_audit_log(
+                int(identity.get("user_id") or 0),
+                str(identity.get("username") or ""),
+                str(identity.get("role") or ""),
+                action,
+                detail,
+            )
+        except Exception:  # noqa: BLE001 - logging must never block a download
+            pass
 
     def _fail(self, exc: Exception) -> None:
         if isinstance(exc, AuditError):
@@ -397,6 +540,12 @@ class SeedDemoApiHandler(_EnterpriseBase):
 class EvidenceApiHandler(_EnterpriseBase):
     """GET/POST /api/evidence — immutable evidence objects with chain of custody."""
 
+    def _artifact_spec(self) -> str | None:
+        evidence_id = self.get_argument("id", "")
+        if not evidence_id or self.get_argument("download", "") not in {"1", "true", "yes"}:
+            return None
+        return f"/api/evidence?id={evidence_id}&download=1"
+
     async def get(self) -> None:
         actor = self._actor("evidence.read")
         if actor is None:
@@ -406,13 +555,15 @@ class EvidenceApiHandler(_EnterpriseBase):
             if evidence_id:
                 if self.get_argument("download", "") in {"1", "true", "yes"}:
                     blob, record = self.repo.read_evidence(actor, evidence_id)
-                    self.set_header("Content-Type", str(record.get("content_type") or "application/octet-stream"))
-                    self.set_header(
-                        "Content-Disposition",
-                        f'attachment; filename="{record.get("filename") or "evidence.bin"}"',
+                    filename = str(record.get("filename") or "evidence.bin")
+                    await self._maybe_deliver(
+                        self._actor_identity(actor),
+                        blob,
+                        filename,
+                        f"📎 Evidence {evidence_id} — SHA-256 {str(record.get('sha256') or '')[:16]}…",
+                        str(record.get("content_type") or "application/octet-stream"),
+                        {"X-Evidence-SHA256": str(record.get("sha256") or "")},
                     )
-                    self.set_header("X-Evidence-SHA256", str(record.get("sha256") or ""))
-                    self.finish(blob)
                     return
                 self._send({"evidence": self.repo.get_evidence(actor, evidence_id)})
                 return
@@ -466,6 +617,13 @@ class EvidenceApiHandler(_EnterpriseBase):
 class BoardPackApiHandler(_EnterpriseBase):
     """GET/POST /api/board-pack — Board/NBE pack generation and period locking."""
 
+    def _artifact_spec(self) -> str | None:
+        period = self.get_argument("period", "")
+        if not period:
+            return None
+        fmt = "docx" if self.get_argument("format", "json") == "docx" else "json"
+        return f"/api/board-pack?period={period}&format={fmt}"
+
     async def get(self) -> None:
         actor = self._actor("board_pack.read")
         if actor is None:
@@ -478,13 +636,14 @@ class BoardPackApiHandler(_EnterpriseBase):
             if self.get_argument("format", "json") == "docx":
                 blob, data = self.repo.render_board_pack(actor, period)
                 filename = f"Board_Audit_Committee_Report_{data.get('period', 'pack')}.docx"
-                self.set_header(
-                    "Content-Type",
+                await self._maybe_deliver(
+                    self._actor_identity(actor),
+                    blob,
+                    filename,
+                    f"📊 Board Audit Committee Report — {data.get('period', period)}",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    {"X-Pack-SHA256": str(data.get("pack_hash") or "")},
                 )
-                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
-                self.set_header("X-Pack-SHA256", str(data.get("pack_hash") or ""))
-                self.finish(blob)
                 return
             self._send({"pack": self.repo.board_pack(actor, period)})
         except Exception as exc:  # noqa: BLE001
@@ -523,6 +682,12 @@ class BoardPackApiHandler(_EnterpriseBase):
 class QaipApiHandler(_EnterpriseBase):
     """GET /api/qaip — quality metrics and IIA Standards conformance."""
 
+    def _artifact_spec(self) -> str | None:
+        period = self.get_argument("period", "")
+        if not period or self.get_argument("format", "json") != "docx":
+            return None
+        return f"/api/qaip?period={period}&format=docx"
+
     async def get(self) -> None:
         actor = self._actor("qaip.read")
         if actor is None:
@@ -532,13 +697,14 @@ class QaipApiHandler(_EnterpriseBase):
             if self.get_argument("format", "json") == "docx":
                 blob, data = self.repo.render_qaip(actor, period)
                 filename = f"QAIP_Report_{data.get('period', 'period')}.docx"
-                self.set_header(
-                    "Content-Type",
+                await self._maybe_deliver(
+                    self._actor_identity(actor),
+                    blob,
+                    filename,
+                    f"✅ Quality Assurance & Improvement Programme — {data.get('period', period)}",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    {"X-Docx-SHA256": str(data.get("docx_sha256") or "")},
                 )
-                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
-                self.set_header("X-Docx-SHA256", str(data.get("docx_sha256") or ""))
-                self.finish(blob)
                 return
             self._send({"qaip": self.repo.qaip(actor, period)})
         except Exception as exc:  # noqa: BLE001
@@ -547,6 +713,16 @@ class QaipApiHandler(_EnterpriseBase):
 
 class ConsolidatedApiHandler(_EnterpriseBase):
     """GET /api/consolidated — enterprise / district / branch consolidated report."""
+
+    def _artifact_spec(self) -> str | None:
+        period = self.get_argument("period", "")
+        fmt = self.get_argument("format", "json").lower()
+        if not period or fmt not in {"docx", "xlsx"}:
+            return None
+        scope = self.get_argument("scope", "enterprise")
+        target = self.get_argument("target", "")
+        spec = f"/api/consolidated?period={period}&scope={scope}&format={fmt}"
+        return spec + (f"&target={target}" if target else "")
 
     async def get(self) -> None:
         actor = self._actor("report.consolidated")
@@ -559,15 +735,20 @@ class ConsolidatedApiHandler(_EnterpriseBase):
             fmt = self.get_argument("format", "json").lower()
             if fmt in {"docx", "xlsx"}:
                 blob, data, filename = self.repo.render_consolidated(actor, period, mode, target, fmt)
-                self.set_header(
-                    "Content-Type",
+                mime = (
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                     if fmt == "docx"
-                    else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 )
-                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
-                self.set_header("X-Report-SHA256", str(data.get("consolidated_hash") or ""))
-                self.finish(blob)
+                await self._maybe_deliver(
+                    self._actor_identity(actor),
+                    blob,
+                    filename,
+                    f"📑 Consolidated Audit Report — {data.get('scope', {}).get('label') or mode} "
+                    f"· {data.get('period_label', period)}",
+                    mime,
+                    {"X-Report-SHA256": str(data.get("consolidated_hash") or "")},
+                )
                 return
             self._send({"report": self.repo.consolidated_report(actor, period, mode, target)})
         except Exception as exc:  # noqa: BLE001
@@ -814,6 +995,41 @@ class IdentityApiHandler(_EnterpriseBase):
             self._fail(exc)
 
 
+class DownloadLinkApiHandler(_EnterpriseBase):
+    """POST /api/download-link — mint a short-lived, single-artifact download URL.
+
+    The Mini App uses this so ``Telegram.WebApp.downloadFile`` (and any browser
+    that receives the link) can fetch a file that normally needs a session header.
+    """
+
+    async def post(self) -> None:
+        identity = self._identity("download.link")
+        if identity is None:
+            return
+        try:
+            body = self._body()
+            spec = str(body.get("spec") or body.get("path") or "")
+            canonical = normalise_spec(spec)
+            token = sign_download(self.settings_obj, int(identity.get("user_id") or 0), canonical)
+            filename = str(body.get("filename") or "").strip()
+            if not filename:
+                filename = canonical.split("?")[0].rsplit("/", 1)[-1].replace("-", "_") + ".bin"
+            self._send(
+                {
+                    "spec": canonical,
+                    "token": token,
+                    "filename": filename,
+                    "url": f"{canonical}{'&' if '?' in canonical else '?'}t={token}",
+                    "expires_in": 900,
+                }
+            )
+        except DeliveryError as exc:
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish(json.dumps({"ok": False, "error": str(exc), "code": "bad_download_spec"}))
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+
 def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
     """Route table fragments merged into the main Tornado application."""
     return [
@@ -830,4 +1046,5 @@ def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
         (r"/api/consolidated/?", ConsolidatedApiHandler, deps),
         (r"/api/auth/?", IdentityApiHandler, deps),
         (r"/api/seed-demo/?", SeedDemoApiHandler, deps),
+        (r"/api/download-link/?", DownloadLinkApiHandler, deps),
     ]

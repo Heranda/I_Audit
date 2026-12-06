@@ -1079,6 +1079,25 @@ class MemoApiHandler(tornado.web.RequestHandler):
         self.finish(json.dumps({"ok": True, "memo": memo_text}))
 
 
+def _parse_delivery_choice(raw: Any) -> tuple[bool, bool]:
+    """Interpret the ``send_to_chat`` field.
+
+    Returns ``(send_to_chat, return_bytes)``:
+    * ``False``        -> file only
+    * ``"chat"``       -> chat only (JSON response)
+    * ``True``/"both"  -> send to chat *and* return the file so the app can save it
+    """
+
+    if raw is None or raw is False:
+        return False, True
+    token = str(raw).strip().lower()
+    if token in {"", "0", "false", "no", "file"}:
+        return False, True
+    if token == "chat":
+        return True, False
+    return True, True
+
+
 class ExportApiHandler(tornado.web.RequestHandler):
     """Exports 1 or N findings as Working Paper (.docx), 14-Sheet Master Workbook (.xlsx), or Formal Management Report (.docx)."""
 
@@ -1155,25 +1174,46 @@ class ExportApiHandler(tornado.web.RequestHandler):
                 else "📄 Bank Internal Audit Working Paper"
             )
 
-        send_to_chat = bool(payload.get("send_to_chat", False))
+        send_to_chat, return_bytes = _parse_delivery_choice(payload.get("send_to_chat", False))
+        chat_sent = False
+        chat_reason = ""
         if send_to_chat:
             if self.bot is not None and int(auth["user_id"]) > 0:
                 from telegram import InputFile
 
                 bio = io.BytesIO(data)
                 bio.name = fname
-                await self.bot.send_document(
-                    chat_id=int(auth["user_id"]),
-                    document=InputFile(bio, filename=fname),
-                    caption=caption,
+                try:
+                    await self.bot.send_document(
+                        chat_id=int(auth["user_id"]),
+                        document=InputFile(bio, filename=fname),
+                        caption=caption,
+                    )
+                    chat_sent = True
+                except Exception as exc:  # noqa: BLE001 - the download must still succeed
+                    self.logger.warning("telegram document delivery failed: %s", exc)
+                    chat_reason = f"Telegram refused the upload: {exc}"
+                finally:
+                    bio.close()
+            else:
+                chat_reason = "Chat delivery needs a Telegram session; the file was returned for download."
+            if not return_bytes:
+                await asyncio.to_thread(
+                    self.store.append_audit_log,
+                    int(auth["user_id"]),
+                    str(auth.get("username") or ""),
+                    str(auth.get("role") or "auditor"),
+                    f"EXPORT_{fmt.upper()}_CHAT",
+                    f"{fname} ({len(reports)} findings)",
                 )
+                if not chat_sent:
+                    self.set_status(HTTPStatus.BAD_REQUEST)
+                    self.set_header("Content-Type", "application/json; charset=utf-8")
+                    self.finish(json.dumps({"ok": False, "error": chat_reason or "Chat delivery failed."}))
+                    return
                 self.set_header("Content-Type", "application/json; charset=utf-8")
                 self.finish(json.dumps({"ok": True, "sent_to_chat": True, "filename": fname}))
                 return
-            self.set_status(HTTPStatus.BAD_REQUEST)
-            self.set_header("Content-Type", "application/json; charset=utf-8")
-            self.finish(json.dumps({"error": "Send-to-chat is only available when launched from Telegram."}))
-            return
 
         await asyncio.to_thread(
             self.store.append_audit_log,
@@ -1183,6 +1223,10 @@ class ExportApiHandler(tornado.web.RequestHandler):
             f"EXPORT_{fmt.upper()}",
             f"{fname} ({len(reports)} findings)",
         )
+        if send_to_chat:
+            self.set_header("X-Sent-To-Chat", "1" if chat_sent else "0")
+            if chat_reason:
+                self.set_header("X-Chat-Error", chat_reason[:180])
         self.set_header("Content-Type", mime)
         self.set_header("Content-Disposition", f'attachment; filename="{fname}"')
         self.finish(data)
@@ -1257,7 +1301,7 @@ class XlsxToReportHandler(tornado.web.RequestHandler):
             raw_meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
             meta = {str(k): str(v) for k, v in raw_meta.items() if v is not None}
             use_llm_summary = bool(payload.get("use_llm_summary", True))
-            send_to_chat = bool(payload.get("send_to_chat", False))
+            send_to_chat, return_bytes = _parse_delivery_choice(payload.get("send_to_chat", False))
 
         try:
             findings, xlsx_meta = await asyncio.to_thread(parse_master_audit_xlsx, xlsx_bytes)
@@ -1287,24 +1331,40 @@ class XlsxToReportHandler(tornado.web.RequestHandler):
             merged_meta,
         )
 
+        chat_sent = False
+        chat_reason = ""
         if send_to_chat:
             if self.bot is not None and int(auth["user_id"]) > 0:
                 from telegram import InputFile
 
                 bio = io.BytesIO(data)
                 bio.name = fname
-                await self.bot.send_document(
-                    chat_id=int(auth["user_id"]),
-                    document=InputFile(bio, filename=fname),
-                    caption=f"📑 Formal Management Audit Report ({len(findings)} findings from Excel)",
-                )
+                try:
+                    await self.bot.send_document(
+                        chat_id=int(auth["user_id"]),
+                        document=InputFile(bio, filename=fname),
+                        caption=f"📑 Formal Management Audit Report ({len(findings)} findings from Excel)",
+                    )
+                    chat_sent = True
+                except Exception as exc:  # noqa: BLE001 - a failed chat send must not lose the file
+                    self.logger.warning("telegram document delivery failed: %s", exc)
+                    chat_reason = f"Telegram refused the upload: {exc}"
+                finally:
+                    bio.close()
+            else:
+                chat_reason = "Chat delivery needs a Telegram session; the file was returned for download."
+            if not return_bytes:
+                if not chat_sent:
+                    self.set_status(HTTPStatus.BAD_REQUEST)
+                    self.set_header("Content-Type", "application/json; charset=utf-8")
+                    self.finish(json.dumps({"ok": False, "error": chat_reason or "Chat delivery failed."}))
+                    return
                 self.set_header("Content-Type", "application/json; charset=utf-8")
                 self.finish(json.dumps({"ok": True, "sent_to_chat": True, "filename": fname, "finding_count": len(findings)}))
                 return
-            self.set_status(HTTPStatus.BAD_REQUEST)
-            self.set_header("Content-Type", "application/json; charset=utf-8")
-            self.finish(json.dumps({"error": "Send-to-chat is only available when launched from Telegram."}))
-            return
+            self.set_header("X-Sent-To-Chat", "1" if chat_sent else "0")
+            if chat_reason:
+                self.set_header("X-Chat-Error", chat_reason[:180])
 
         self.set_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         self.set_header("Content-Disposition", f'attachment; filename="{fname}"')
