@@ -22,6 +22,37 @@ A zero-budget, production-ready **Internal Audit Assistant Telegram Bot** design
 
 ---
 
+## Enterprise Governance Layer (30-Branch Pilot)
+
+Beyond drafting documents, the platform now runs a real audit management
+workflow for a **30-branch / 3-district pilot**:
+
+- **Branch register & coverage** — 30 branches across Addis East, Addis West and
+  Adama districts with risk tiers, last/next audit dates, and overdue detection.
+- **Engagement lifecycle** — planned → fieldwork → submitted → reviewed →
+  approved → locked → closed, with a branch report lock that also advances the
+  audit cycle date.
+- **Maker-checker enforced in code** — no self-approval, approver ≠ reviewer, and
+  a distinct verifier closes remediation. Locked findings are immutable; re-opening
+  requires Director authority and a written reason.
+- **Hash-chained audit trail** — every action appends an immutable version with
+  `prev_hash`/`hash` plus a daily anchor; `GET /api/lineage?...&verify=1` proves
+  integrity and names the broken version if anything was altered.
+- **Follow-up / Management Action Plan register** — owner, target date, ageing
+  buckets, progress log, evidence, and segregated verification (IIA 2500).
+- **Deterministic branch rating** — 5-band score computed from severity weights and
+  remediation status; the model never chooses a rating.
+- **Row-level access scope** — 22 roles mapped to districts/branches, fail-closed.
+- **Confidentiality guardrail** — customer account numbers, phones, TINs/IDs and
+  person names are replaced with reversible tokens **before** any Groq/Gemini call
+  and re-hydrated locally; GL codes, amounts and voucher references are preserved.
+
+Full details: [`docs/ENTERPRISE_GOVERNANCE.md`](docs/ENTERPRISE_GOVERNANCE.md).
+New Telegram commands: `/queue`, `/tickets`, `/branches`, `/engage ADE-002 2026-12`.
+
+
+---
+
 ## Folder Structure
 
 ```text

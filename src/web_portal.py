@@ -23,6 +23,7 @@ from .exporter import (
     parse_master_audit_xlsx,
 )
 from .mini_app_html import ADMIN_UPLOAD_HTML
+from .redaction import PiiRedactor
 from .pdf_processor import build_processed_pdf_from_pages
 from .security import (
     PERMISSION_KEYS,
@@ -111,6 +112,8 @@ def _authorize_portal(
             "role": role_info["role"],
             "role_label": role_info["role_label"],
             "unit": role_info["unit"],
+            "districts": role_info.get("districts") or [],
+            "branches": role_info.get("branches") or [],
             "is_admin": access.is_admin(uid),
             "can_upload": access.can_upload(uid),
             "permissions": role_info["permissions"],
@@ -126,6 +129,8 @@ def _authorize_portal(
         "role": "admin",
         "role_label": "System Admin",
         "unit": "Head Office",
+        "districts": [],
+        "branches": [],
         "is_admin": True,
         "can_upload": True,
         "permissions": {k: True for k, _ in PERMISSION_KEYS},
@@ -586,6 +591,8 @@ class UsersApiHandler(tornado.web.RequestHandler):
         unit = str(payload.get("unit") or "").strip()
         is_admin_flag = payload.get("is_admin")
         is_admin_val = None if is_admin_flag is None else bool(is_admin_flag)
+        districts = payload.get("districts")
+        branches = payload.get("branches")
 
         try:
             rec = ctrl.upsert_dynamic_user(
@@ -595,6 +602,8 @@ class UsersApiHandler(tornado.web.RequestHandler):
                 added_by=int(auth.get("user_id") or 0),
                 unit=unit,
                 is_admin=is_admin_val,
+                districts=districts,
+                branches=branches,
             )
             await asyncio.to_thread(self.store.save_rbac_users, ctrl.export_dynamic_users())
             await asyncio.to_thread(
@@ -603,7 +612,9 @@ class UsersApiHandler(tornado.web.RequestHandler):
                 str(auth.get("username") or ""),
                 str(auth.get("role") or "admin"),
                 "RBAC_UPSERT",
-                f"uid={target_uid} role={role} unit={unit or '-'} admin={rec['is_admin']}",
+                f"uid={target_uid} role={role} unit={unit or '-'} admin={rec['is_admin']} "
+                f"districts={','.join(rec.get('districts') or []) or '-'} "
+                f"branches={','.join(rec.get('branches') or []) or '-'}",
             )
         except ValueError as exc:
             self.set_status(HTTPStatus.BAD_REQUEST)
@@ -923,12 +934,22 @@ class AnalyzeApiHandler(tornado.web.RequestHandler):
         deep_dive = bool(payload.get("deep_dive", False))
         allow_clar = bool(payload.get("allow_clarification", True)) and not deep_dive
 
+        # Confidentiality guardrail: the model only ever sees pseudonymised text.
+        redactor = PiiRedactor(enabled=bool(self.app_settings.redact_pii_before_llm))
+        model_input = redactor.mask(finding).text
+        if redactor.enabled and redactor.token_count:
+            self.logger.info(
+                "PII_REDACTION | user=%s | tokens=%d | none of the customer identifiers left the bank",
+                auth.get("username"),
+                redactor.token_count,
+            )
+
         if deep_dive:
             result: ClarificationRequest | AuditReport = await asyncio.to_thread(
-                self.engine.analyze_finding, finding, True
+                self.engine.analyze_finding, model_input, True
             )
         else:
-            result = await asyncio.to_thread(self.engine.analyze_or_clarify, finding, allow_clar)
+            result = await asyncio.to_thread(self.engine.analyze_or_clarify, model_input, allow_clar)
 
         if isinstance(result, ClarificationRequest):
             self.finish(
@@ -936,9 +957,11 @@ class AnalyzeApiHandler(tornado.web.RequestHandler):
                     {
                         "ok": True,
                         "type": "clarification",
-                        "question": result.question,
-                        "choices": result.choices,
-                        "original_finding": result.original_finding,
+                        "question": redactor.rehydrate(result.question),
+                        "choices": [redactor.rehydrate(c) for c in result.choices],
+                        "original_finding": finding,
+                        "pii_masked": redactor.token_count > 0,
+                        "pii_tokens": redactor.token_count,
                     }
                 )
             )
@@ -954,7 +977,7 @@ class AnalyzeApiHandler(tornado.web.RequestHandler):
             }
             for rc in result.retrieved_chunks[:8]
         ]
-        rep_dict = _report_to_dict(result)
+        rep_dict = redactor.rehydrate_obj(_report_to_dict(result))
         await asyncio.to_thread(self.store.append_user_history, int(auth["user_id"]), rep_dict)
         await asyncio.to_thread(
             self.store.append_audit_log,
@@ -971,6 +994,8 @@ class AnalyzeApiHandler(tornado.web.RequestHandler):
                     "type": "report",
                     "report": rep_dict,
                     "sources": sources,
+                    "pii_masked": redactor.token_count > 0,
+                    "pii_tokens": redactor.token_count,
                 }
             )
         )
@@ -1259,7 +1284,10 @@ def build_web_handlers(
     access: AccessController | None = None,
     engine: AuditEngine | None = None,
     bot: Any = None,
+    audit_repo: Any = None,
 ) -> list[tuple[str, Any, dict[str, Any]] | tuple[str, Any]]:
+    from .enterprise_api import build_enterprise_handlers
+
     deps = {
         "settings": settings,
         "store": store,
@@ -1268,7 +1296,10 @@ def build_web_handlers(
         "engine": engine,
         "bot": bot,
     }
-    return [
+    # Enterprise handlers additionally need the register and the authorizer; the
+    # legacy handlers keep their original keyword-only signatures.
+    enterprise_deps = {**deps, "audit_repo": audit_repo, "authorize": _authorize_portal}
+    routes: list[tuple[Any, ...]] = [
         (r"/", HealthHandler),
         (r"/health/?", HealthHandler),
         (r"/mini-app/?", AdminUploadPageHandler),
@@ -1286,4 +1317,6 @@ def build_web_handlers(
         (r"/api/export/?", ExportApiHandler, deps),
         (r"/api/xlsx-to-report/?", XlsxToReportHandler, deps),
     ]
+    routes.extend(build_enterprise_handlers(enterprise_deps))
+    return routes
 

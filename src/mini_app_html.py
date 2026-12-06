@@ -428,6 +428,54 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
     .hidden { display: none !important; }
 
+    /* Enterprise register: KPI tiles, register tables, workflow state pills */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      min-width: 0;
+    }
+    .kpi-v { font-size: 17px; font-weight: 800; color: var(--sec-title); line-height: 1.15; overflow-wrap: anywhere; }
+    .kpi-l { font-size: 10px; text-transform: uppercase; letter-spacing: 0.45px; color: var(--hint); margin-top: 3px; }
+    .reg-tbl { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 560px; }
+    .reg-tbl th {
+      text-align: left; padding: 7px 8px; background: var(--navy); color: #fff;
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; position: sticky; top: 0;
+    }
+    .reg-tbl td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .reg-tbl tr:nth-child(even) td { background: var(--surface); }
+    .reg-tbl code { font-size: 11px; }
+    .state-pill {
+      display: inline-block; font-size: 10px; font-weight: 800; padding: 2px 7px;
+      border-radius: 999px; text-transform: uppercase; letter-spacing: 0.3px; white-space: nowrap;
+    }
+    .st-draft { background: var(--surface); color: var(--hint); border: 1px solid var(--border); }
+    .st-submitted { background: var(--gold-soft); color: var(--gold-text); }
+    .st-returned { background: var(--crimson-bg); color: var(--crimson-text); }
+    .st-reviewed { background: var(--amber-bg); color: var(--amber-text); }
+    .st-approved { background: var(--emerald-bg); color: var(--emerald-text); }
+    .st-locked { background: var(--navy); color: #fff; }
+    .st-open { background: var(--amber-bg); color: var(--amber-text); }
+    .st-closed { background: var(--emerald-bg); color: var(--emerald-text); }
+    .st-in-progress, .st-ready { background: var(--gold-soft); color: var(--gold-text); }
+    .reg-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+    .reg-toolbar input, .reg-toolbar select { flex: 1 1 130px; min-width: 0; padding: 8px 10px; font-size: 12.5px; }
+    .reg-note { font-size: 11.5px; color: var(--hint); line-height: 1.45; }
+    .reg-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .reg-actions button { padding: 5px 9px; font-size: 11px; border-radius: 7px; }
+    .scope-banner {
+      background: var(--gold-soft); border: 1px solid rgba(180, 131, 44, 0.35);
+      color: var(--gold-text); border-radius: 9px; padding: 8px 10px; font-size: 12px;
+      font-weight: 700; margin-bottom: 9px; line-height: 1.4;
+    }
+
     .badge-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 11px; }
     .chip {
       font-size: 11.5px;
@@ -645,6 +693,21 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <span class="nav-lbl">Batch Tracker</span>
         <span id="batchCount" class="nav-badge">0</span>
       </button>
+      <button class="nav-btn" data-tab="branches" type="button">
+        <span class="nav-ico">🏦</span>
+        <span class="nav-lbl">Branches &amp; Engagements</span>
+        <span id="branchBadge" class="nav-badge">30</span>
+      </button>
+      <button class="nav-btn" data-tab="review" type="button">
+        <span class="nav-ico">🗂️</span>
+        <span class="nav-lbl">Review Queue</span>
+        <span id="queueBadge" class="nav-badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="followup" type="button">
+        <span class="nav-ico">⏰</span>
+        <span class="nav-lbl">Follow-Up &amp; MAP</span>
+        <span id="ticketBadge" class="nav-badge">0</span>
+      </button>
       <button class="nav-btn" data-tab="logs" type="button">
         <span class="nav-ico">📜</span>
         <span class="nav-lbl">Activity &amp; Logs</span>
@@ -809,6 +872,113 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       </section>
 
       <!-- PANE 4: ACTIVITY & PERSISTENT LOGS -->
+
+      <!-- PANE: BRANCH DIRECTORY, ENGAGEMENTS & PORTFOLIO DASHBOARD -->
+      <section id="pane-branches" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">🏦 Branch Audit Portfolio (30-Branch Pilot)</div>
+            <button id="btnRefreshRegister" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div id="scopeBanner" class="scope-banner">Resolving your organisational scope…</div>
+          <div id="dashKpis" class="kpi-grid"></div>
+          <div id="dashExtra" class="reg-note"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🔎 Branch Register</div>
+          <div class="reg-toolbar">
+            <select id="brDistrict"><option value="">All districts in my scope</option></select>
+            <input id="brSearch" type="text" placeholder="Search branch name / code / city" />
+          </div>
+          <div id="branchArea" class="muted">Loading branch register…</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">📋 Engagements (Branch Audit Lifecycle)</div>
+          <div class="grid-2" style="margin-top:0;">
+            <select id="engBranch"></select>
+            <input id="engPeriod" type="text" placeholder="Period (e.g. 2026-12)" />
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <input id="engHours" type="number" min="0" step="0.5" placeholder="Planned hours (e.g. 40)" />
+            <input id="engScopeNote" type="text" placeholder="Scope note (optional)" />
+          </div>
+          <div class="row" style="margin-top:9px;justify-content:flex-end;">
+            <button id="btnCreateEngagement" class="gold" type="button">➕ Open Engagement</button>
+          </div>
+          <div id="engStatus" class="status-toast hidden"></div>
+          <div id="engArea" class="muted" style="margin-top:10px;">Loading engagements…</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🧾 Finding Register</div>
+          <div class="reg-toolbar">
+            <select id="fndStatus">
+              <option value="">All states</option>
+              <option value="draft">Draft</option>
+              <option value="submitted">Submitted</option>
+              <option value="returned">Returned</option>
+              <option value="reviewed">Reviewed</option>
+              <option value="approved">Approved</option>
+              <option value="locked">Locked</option>
+            </select>
+            <select id="fndSeverity">
+              <option value="">All severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <input id="fndSearch" type="text" placeholder="Search title / condition / ID" />
+          </div>
+          <div id="findingArea" class="muted">Loading findings…</div>
+        </div>
+      </section>
+
+      <!-- PANE: REVIEW QUEUE (MAKER-CHECKER) -->
+      <section id="pane-review" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">🗂️ Review, Approval &amp; Lock Queue</div>
+            <button id="btnRefreshQueue" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            Segregation of duties is enforced by the server: you can never approve or lock work you authored,
+            and the approver must differ from the reviewer. Every decision is written to an append-only,
+            hash-chained audit trail.
+          </div>
+          <div id="queueKpis" class="kpi-grid"></div>
+          <div id="queueArea" class="muted">Loading your queue…</div>
+        </div>
+      </section>
+
+      <!-- PANE: FOLLOW-UP / MANAGEMENT ACTION PLAN -->
+      <section id="pane-followup" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">⏰ Follow-Up &amp; Management Action Plan</div>
+            <button id="btnRefreshTickets" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            IIA Standard 2500 — monitoring progress. Action owners post progress and evidence; an auditor who
+            did not raise the finding verifies and closes it. Ageing is computed against each target date.
+          </div>
+          <div class="reg-toolbar">
+            <select id="tktFilter">
+              <option value="">All tickets in my scope</option>
+              <option value="overdue">Overdue only</option>
+              <option value="Open">Open</option>
+              <option value="In-Progress">In progress</option>
+              <option value="Ready for Verification">Ready for verification</option>
+              <option value="Closed">Closed</option>
+            </select>
+          </div>
+          <div id="ticketKpis" class="kpi-grid"></div>
+          <div id="ticketArea" class="muted">Loading follow-up register…</div>
+        </div>
+      </section>
+
       <section id="pane-logs" class="hidden">
         <div class="card card-accent">
           <div class="row" style="justify-content:space-between;margin-bottom:6px;">
@@ -916,8 +1086,16 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
               </optgroup>
               <optgroup label="Audit Leadership &amp; Management">
                 <option value="audit_team_leader">Operation Audit Team Leader</option>
+                <option value="audit_manager">Operation Audit Manager (Report Lock)</option>
                 <option value="district_manager">Operation Audit District Manager</option>
                 <option value="division_manager">Division Manager</option>
+                <option value="qa_reviewer">Quality Assurance Reviewer (QAIP)</option>
+              </optgroup>
+              <optgroup label="Business Owners &amp; Executive">
+                <option value="branch_manager">Branch Manager (Action Plan Owner)</option>
+                <option value="district_business_director">District Business Director</option>
+                <option value="executive_top_mgmt">Chief Executive / Top Management</option>
+                <option value="audit_committee_member">Board Audit Committee Member</option>
               </optgroup>
               <optgroup label="Executive &amp; System Admin">
                 <option value="audit_director">Internal Audit Department Director</option>
@@ -929,6 +1107,15 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
           <div class="grid-2" style="margin-top:8px;">
             <input id="newUserLabel" type="text" placeholder="Full Name (e.g. Abebe Kebede)" />
             <input id="newUserUnit" type="text" placeholder="Assigned Branch / District / HO Unit" />
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <input id="newUserDistricts" type="text" placeholder="District codes (e.g. ADE, ADW)" />
+            <input id="newUserBranches" type="text" placeholder="Branch codes (e.g. ADE-002, ADE-005)" />
+          </div>
+          <div class="muted" style="margin-top:6px;font-size:11.5px;">
+            Row-level scope: district codes grant every branch in that district; branch codes grant only
+            those branches. Directors, the CIAO, QA, executives and the Board see all 30 pilot branches
+            regardless. A user with no assignment sees nothing (fail-closed).
           </div>
           <div class="row" style="margin-top:9px;justify-content:space-between;">
             <label style="font-size:12.5px;color:var(--hint);display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -1018,6 +1205,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   const TAB_TITLES = {
     analyzer: "🔍 Audit Finding Analyzer",
+    branches: "🏦 Branch Register & Engagements",
+    review: "🗂️ Review, Approval & Lock Queue",
+    followup: "⏰ Follow-Up & Management Action Plan",
     annex: "📑 Extracted Annex Schedules",
     batch: "📦 Multi-Finding Batch Tracker",
     logs: "📜 Persistent Activity & History Logs",
@@ -1050,7 +1240,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       name = "analyzer";
     }
     document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-    ["analyzer", "annex", "batch", "logs", "library", "users"].forEach(p => {
+    ["analyzer", "annex", "batch", "branches", "review", "followup", "logs", "library", "users"].forEach(p => {
       const el = $(`pane-${p}`);
       if (p === "library" || p === "users") {
         el.classList.toggle("hidden", p !== name || !session.is_admin);
@@ -1065,6 +1255,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     if (name === "logs" && session.authenticated) loadPersistentLogs();
     if (name === "batch") renderBatch();
     if (name === "annex") renderAnnexTab();
+    if (name === "branches") loadRegister();
+    if (name === "review") loadReviewQueue();
+    if (name === "followup") loadTickets();
   }
   document.querySelectorAll(".nav-btn").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1165,6 +1358,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }
     updateCounts();
     syncBatchFromServer();
+    if (typeof refreshRegisterBadges === "function") refreshRegisterBadges();
   }
 
   function updateVectorStats(vs) {
@@ -2124,6 +2318,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <div class="doc-fn">Telegram ID: <code>${u.user_id}</code>${u.unit ? " · Unit: <b>" + escapeHtml(u.unit) + "</b>" : ""} · ${escapeHtml(srcTxt)}${u.added_at ? " · " + escapeHtml(u.added_at) : ""}</div>
         <div class="doc-meta">
           <span class="chip info">${escapeHtml(u.tier || "Audit Team")}</span>
+          ${(u.districts || []).length ? `<span class="chip gold">📍 ${escapeHtml((u.districts || []).join(", "))}</span>` : ""}
+          ${(u.branches || []).length ? `<span class="chip info">🏦 ${escapeHtml((u.branches || []).join(", "))}</span>` : ""}
           <div class="row">
             ${canEdit ? `<button class="sm ghost u-adm" data-uid="${u.user_id}" data-role="${escapeHtml(u.role)}" data-adm="${toggleAdmin}" data-lbl="${encodeURIComponent(u.label || "")}" data-unit="${encodeURIComponent(u.unit || "")}">${toggleLbl}</button>` : ""}
             ${u.removable ? `<button class="del u-del" data-uid="${u.user_id}">Revoke</button>` : ""}
@@ -2168,12 +2364,14 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     renderRoleMatrix(data.roles || [], data.permission_keys || []);
   }
 
-  async function upsertUser(uid, role, label, unit = "", isAdmin = null) {
+  async function upsertUser(uid, role, label, unit = "", isAdmin = null, districts = null, branches = null) {
     const st = $("userStatus");
     st.classList.remove("hidden");
     st.textContent = "Saving access permissions...";
     const body = { user_id: uid, role, label, unit };
     if (isAdmin !== null) body.is_admin = isAdmin;
+    if (districts !== null) body.districts = districts;
+    if (branches !== null) body.branches = branches;
     const resp = await fetch("/api/users", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
@@ -2202,11 +2400,15 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       $("newUserRole").value,
       $("newUserLabel").value.trim(),
       $("newUserUnit").value.trim(),
-      $("newUserAdmin").checked
+      $("newUserAdmin").checked,
+      $("newUserDistricts").value.trim(),
+      $("newUserBranches").value.trim()
     );
     $("newUserId").value = "";
     $("newUserLabel").value = "";
     $("newUserUnit").value = "";
+    $("newUserDistricts").value = "";
+    $("newUserBranches").value = "";
   });
   $("btnRefreshUsers").addEventListener("click", loadUsers);
 
@@ -2224,6 +2426,550 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     const entries = await collectDroppedDocEntries(e.dataTransfer);
     handleFiles(entries);
   });
+
+  // ======================================================================
+  // ENTERPRISE REGISTER: branch directory, engagements, maker-checker, MAP
+  // ======================================================================
+  const REG = { branches: [], districts: [], engagements: [], findings: [], scope: null };
+
+  function regStatus(id, msg, ok = true) {
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove("hidden");
+    el.textContent = msg;
+    el.style.color = ok ? "var(--emerald-text)" : "var(--crimson-text)";
+    if (ok) setTimeout(() => { try { el.classList.add("hidden"); } catch {} }, 4500);
+  }
+
+  async function regApi(path, method = "GET", body = null) {
+    const opts = { method, headers: authHeaders() };
+    if (body !== null) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(path, opts);
+    let data = {};
+    try { data = await resp.json(); } catch {}
+    if (!resp.ok || data.ok === false) throw new Error(data.error || `Request failed (${resp.status})`);
+    return data;
+  }
+
+  function can(perm) {
+    return Boolean(session?.permissions?.[perm]) || Boolean(session?.is_admin);
+  }
+
+  function statePill(status) {
+    const s = String(status || "").toLowerCase();
+    const cls = s === "in-progress" ? "st-in-progress"
+      : s === "ready for verification" ? "st-ready"
+      : s === "closed" ? "st-closed"
+      : s === "open" ? "st-open"
+      : `st-${s.replace(/\s+/g, "-")}`;
+    return `<span class="state-pill ${cls}">${escapeHtml(status)}</span>`;
+  }
+
+  function sevChip(sev) {
+    const s = String(sev || "").toLowerCase();
+    const cls = s === "critical" || s === "high" ? "chip high" : (s === "medium" ? "chip medium" : "chip low");
+    return `<span class="${cls}">${escapeHtml(String(sev || "—").toUpperCase())}</span>`;
+  }
+
+  function money(n) {
+    const v = Number(n || 0);
+    return v ? `ETB ${v.toLocaleString()}` : "—";
+  }
+
+  // -------- portfolio dashboard + register ------------------------------
+  async function loadRegister() {
+    if (!session.authenticated) return;
+    try {
+      const [dir, dash, eng, fnd] = await Promise.all([
+        regApi("/api/directory"),
+        regApi("/api/dashboard"),
+        regApi("/api/engagements"),
+        regApi("/api/findings?limit=200"),
+      ]);
+      REG.branches = dir.branches || [];
+      REG.districts = dir.districts || [];
+      REG.scope = dir.scope || null;
+      REG.engagements = eng.engagements || [];
+      REG.findings = fnd.findings || [];
+      $("scopeBanner").textContent = `🔐 ${dir.scope_label || "Scope resolved"} · Role: ${dir.role_label || dir.role}`;
+      renderDashboard(dash.dashboard);
+      renderDistrictFilter();
+      renderBranches();
+      renderEngagementPicker();
+      renderEngagements();
+      renderFindingRegister();
+      $("branchBadge").textContent = String(REG.branches.length);
+    } catch (e) {
+      $("branchArea").textContent = `⚠️ ${e.message}`;
+      $("scopeBanner").textContent = `⚠️ ${e.message}`;
+    }
+  }
+
+  function renderDashboard(d) {
+    if (!d) return;
+    const kpi = (v, l) => `<div class="kpi"><div class="kpi-v">${escapeHtml(String(v))}</div><div class="kpi-l">${escapeHtml(l)}</div></div>`;
+    $("dashKpis").innerHTML = [
+      kpi(d.branch_count, "Branches in scope"),
+      kpi(`${d.coverage?.coverage_percent ?? 0}%`, "Audit coverage"),
+      kpi(d.coverage?.overdue_branches ?? 0, "Overdue audits"),
+      kpi(d.findings?.total ?? 0, "Findings"),
+      kpi(d.findings?.open ?? 0, "Open findings"),
+      kpi(money(d.findings?.exposure_etb), "Exposure"),
+      kpi(d.tickets?.overdue ?? 0, "Overdue MAPs"),
+      kpi(d.review_queue?.to_review ?? 0, "Awaiting review"),
+    ].join("");
+    const ratings = Object.entries(d.ratings || {}).map(([k, v]) => `${escapeHtml(k)}: <b>${v}</b>`).join(" · ");
+    const areas = Object.entries(d.findings?.by_area || {}).slice(0, 3).map(([k, v]) => `${escapeHtml(k)} (${v})`).join(" · ");
+    const clusters = (d.recurrence_clusters || []).map(c => `“${escapeHtml(c.title || "")}” across ${c.branch_count} branches`).join(" · ");
+    $("dashExtra").innerHTML = [
+      ratings ? `Branch ratings — ${ratings}` : "",
+      areas ? `Top areas — ${areas}` : "",
+      clusters ? `⚠️ Systemic recurrence (k≥3) — ${clusters}` : "",
+      d.findings?.mean_days_to_lock ? `Mean days submit→lock: ${d.findings.mean_days_to_lock}` : "",
+    ].filter(Boolean).join("<br/>") || "No findings recorded yet in your scope.";
+    $("queueBadge").textContent = String(d.review_queue?.to_review ?? 0);
+    $("ticketBadge").textContent = String(d.tickets?.overdue ?? 0);
+  }
+
+  function renderDistrictFilter() {
+    const sel = $("brDistrict");
+    const current = sel.value;
+    sel.innerHTML = `<option value="">All districts in my scope</option>` +
+      REG.districts.map(d => `<option value="${escapeHtml(d.code)}">${escapeHtml(d.code)} · ${escapeHtml(d.name)} (${d.branch_count})</option>`).join("");
+    sel.value = current;
+  }
+
+  function renderBranches() {
+    const dist = $("brDistrict").value;
+    const needle = ($("brSearch").value || "").trim().toLowerCase();
+    let rows = REG.branches;
+    if (dist) rows = rows.filter(b => b.district_code === dist);
+    if (needle) rows = rows.filter(b => `${b.code} ${b.name} ${b.city}`.toLowerCase().includes(needle));
+    if (!rows.length) {
+      $("branchArea").textContent = REG.branches.length
+        ? "No branch matches this filter."
+        : "No branch assigned to your role yet — ask the administrator to set your district or branch codes in Users & Access.";
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+      <th>Code</th><th>Branch</th><th>District</th><th>Rating</th><th>Findings</th><th>Cycle status</th><th></th>
+      </tr></thead><tbody>`;
+    for (const b of rows) {
+      const st = b.stats || {};
+      const cycle = b.cycle || {};
+      const overdue = cycle.state === "Overdue";
+      html += `<tr>
+        <td><code>${escapeHtml(b.code)}</code></td>
+        <td>${escapeHtml(b.name)}<div class="reg-note">${escapeHtml(b.city || "")} · risk tier ${b.risk_tier}</div></td>
+        <td>${escapeHtml(b.district_code)}</td>
+        <td>${escapeHtml(st.rating || "Not rated")}</td>
+        <td>${st.findings || 0} <span class="reg-note">(${st.open_findings || 0} open)</span></td>
+        <td>${overdue ? `<span class="chip high">${escapeHtml(cycle.state)}</span>` : escapeHtml(cycle.state || "—")}</td>
+        <td><button class="sm ghost br-open" data-code="${escapeHtml(b.code)}" type="button">Audit</button></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+    $("branchArea").innerHTML = html;
+    $("branchArea").querySelectorAll(".br-open").forEach(btn => {
+      btn.addEventListener("click", () => {
+        $("engBranch").value = btn.dataset.code;
+        $("engPeriod").value = new Date().toISOString().slice(0, 7);
+        $("engBranch").scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+  }
+
+  function renderEngagementPicker() {
+    const sel = $("engBranch");
+    const current = sel.value;
+    sel.innerHTML = REG.branches.map(b => `<option value="${escapeHtml(b.code)}">${escapeHtml(b.code)} · ${escapeHtml(b.name)}</option>`).join("")
+      || `<option value="">No branch in scope</option>`;
+    if (current) sel.value = current;
+  }
+
+  function engActions(e) {
+    const out = [];
+    if (e.status === "planned") out.push(["start", "▶ Start fieldwork", "manage_engagements"]);
+    if (e.status === "fieldwork") out.push(["submit", "📥 Submit", "submit_findings"]);
+    if (e.status === "submitted") out.push(["review", "🔎 Review", "review_findings"]);
+    if (e.status === "reviewed") out.push(["approve", "✅ Approve", "approve_reports"]);
+    if (e.status === "approved") out.push(["lock", "🔒 Lock report", "lock_reports"]);
+    return out;
+  }
+
+  function renderEngagements() {
+    if (!REG.engagements.length) {
+      $("engArea").textContent = can("manage_engagements")
+        ? "No engagements yet — open one above to start a branch audit."
+        : "No engagements in your scope yet.";
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+      <th>Engagement</th><th>Branch</th><th>Period</th><th>Status</th><th>Findings</th><th>Actions</th>
+      </tr></thead><tbody>`;
+    for (const e of REG.engagements) {
+      const actions = engActions(e).filter(([, , perm]) => can(perm));
+      const canFile = can("create_findings") && ["planned", "fieldwork"].includes(e.status);
+      html += `<tr>
+        <td><code>${escapeHtml(e.engagement_id)}</code><div class="reg-note">${escapeHtml(e.engagement_type || "")}</div></td>
+        <td>${escapeHtml(e.branch_code)}<div class="reg-note">${escapeHtml(e.branch_name || "")}</div></td>
+        <td>${escapeHtml(e.period || "")}</td>
+        <td>${statePill(e.status)}</td>
+        <td>${e.finding_count || 0} <span class="reg-note">(${e.open_findings || 0} open)</span></td>
+        <td><div class="reg-actions">
+          ${actions.map(([a, lbl]) => `<button class="sm ghost eng-act" data-id="${escapeHtml(e.engagement_id)}" data-act="${a}" type="button">${lbl}</button>`).join("")}
+          ${canFile ? `<button class="sm gold eng-file" data-id="${escapeHtml(e.engagement_id)}" type="button">➕ File current finding</button>` : ""}
+        </div></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+    $("engArea").innerHTML = html;
+    $("engArea").querySelectorAll(".eng-act").forEach(btn => {
+      btn.addEventListener("click", () => actEngagement(btn.dataset.id, btn.dataset.act));
+    });
+    $("engArea").querySelectorAll(".eng-file").forEach(btn => {
+      btn.addEventListener("click", () => fileCurrentFinding(btn.dataset.id));
+    });
+  }
+
+  async function createEngagement() {
+    const body = {
+      action: "create",
+      branch_code: $("engBranch").value.trim(),
+      period: $("engPeriod").value.trim(),
+      planned_hours: Number($("engHours").value || 0),
+      scope_note: $("engScopeNote").value.trim(),
+    };
+    if (!body.branch_code) { regStatus("engStatus", "Select a branch first.", false); return; }
+    try {
+      const data = await regApi("/api/engagements", "POST", body);
+      regStatus("engStatus", `✅ Engagement ${data.engagement.engagement_id} opened for ${data.engagement.branch_name}.`);
+      await loadRegister();
+    } catch (e) { regStatus("engStatus", `❌ ${e.message}`, false); }
+  }
+
+  async function actEngagement(id, action) {
+    let note = "", reason = "";
+    if (["review", "approve", "lock", "close"].includes(action)) {
+      note = prompt("Decision note (required, recorded in the hash-chained trail):") || "";
+      if (!note.trim()) return;
+    }
+    if (action === "reopen") {
+      reason = prompt("Reason for re-opening (required):") || "";
+      if (!reason.trim()) return;
+    }
+    try {
+      await regApi("/api/engagements", "POST", { action: "transition", engagement_id: id, transition: action, note, reason });
+      await loadRegister();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function fileCurrentFinding(engagementId) {
+    const rep = currentReport;
+    if (!rep) {
+      alert("Analyse an observation in the Audit Analyzer first, then file it into the register.");
+      return;
+    }
+    const sevRaw = String(rep.risk_severity || "Medium");
+    const severity = ["critical", "high", "medium", "low"].find(s => sevRaw.toLowerCase().includes(s)) || "medium";
+    const finding = {
+      finding_title: rep.finding_title || (rep.condition || "").slice(0, 90),
+      audit_area: rep.audit_area || "",
+      severity,
+      risk_severity: sevRaw,
+      criteria: rep.criteria,
+      condition: rep.condition,
+      root_cause: rep.root_cause,
+      consequence: rep.potential_impact,
+      recommendation: rep.recommendation,
+      verification_evidence: rep.verification_evidence,
+      exposure_etb: rep.exposure_etb || 0,
+      target_due_date: rep.target_due_date || "",
+      action_owner: rep.action_owner || "",
+      mgmt_response: rep.mgmt_response || "",
+      annex_title: rep.annex_title || "",
+      annex_columns: rep.annex_columns || [],
+      annex_rows: rep.annex_rows || [],
+      ai_model: session.llm_provider || "",
+    };
+    try {
+      const data = await regApi("/api/findings", "POST", { action: "create", engagement_id: engagementId, finding });
+      alert(`Filed as ${data.finding.finding_id} (${data.finding.status}). Submit it for review when ready.`);
+      await loadRegister();
+    } catch (e) { alert(e.message); }
+  }
+
+  function findingActions(f) {
+    const mine = Number(f.created_by || 0) === Number(session.user_id || 0);
+    const out = [];
+    if (["draft", "returned"].includes(f.status) && (mine || can("review_findings"))) out.push(["submit", "📤 Submit", "submit_findings"]);
+    if (f.status === "submitted" && can("review_findings") && !mine) {
+      out.push(["review", "🔎 Accept", "review_findings"]);
+      out.push(["return", "↩ Return", "review_findings"]);
+    }
+    if (f.status === "reviewed" && can("approve_reports") && !mine) out.push(["approve", "✅ Approve", "approve_reports"]);
+    if (f.status === "approved" && can("lock_reports")) {
+      out.push(["lock", "🔒 Lock", "lock_reports"]);
+      if (can("manage_maps")) out.push(["map", "⏰ Raise MAP", "manage_maps"]);
+    }
+    if (f.status === "locked" && can("reopen_reports")) out.push(["reopen", "🔓 Re-open", "reopen_reports"]);
+    return out.filter(([, , perm]) => can(perm));
+  }
+
+  function renderFindingRegister() {
+    const status = $("fndStatus").value;
+    const sev = $("fndSeverity").value;
+    const needle = ($("fndSearch").value || "").trim().toLowerCase();
+    let rows = REG.findings;
+    if (status) rows = rows.filter(f => f.status === status);
+    if (sev) rows = rows.filter(f => f.severity === sev);
+    if (needle) rows = rows.filter(f => `${f.finding_id} ${f.finding_title} ${f.condition} ${f.branch_name}`.toLowerCase().includes(needle));
+    if (!rows.length) {
+      $("findingArea").textContent = "No finding matches this filter in your scope.";
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+      <th>ID</th><th>Branch</th><th>Finding</th><th>Severity</th><th>State</th><th>Exposure</th><th>Actions</th>
+      </tr></thead><tbody>`;
+    for (const f of rows.slice(0, 120)) {
+      const acts = findingActions(f);
+      html += `<tr>
+        <td><code>${escapeHtml(f.finding_id)}</code><div class="reg-note">${escapeHtml(f.engagement_id || "")}</div></td>
+        <td>${escapeHtml(f.branch_code)}</td>
+        <td>${escapeHtml(f.finding_title || "")}
+          <div class="reg-note">${escapeHtml(String(f.audit_area || "").slice(0, 48))}${f.recurrence_count > 1 ? ` · 🔁 repeat ×${f.recurrence_count}` : ""}</div></td>
+        <td>${sevChip(f.severity)}</td>
+        <td>${statePill(f.status)}</td>
+        <td>${money(f.exposure_etb)}</td>
+        <td><div class="reg-actions">
+          <button class="sm ghost fnd-view" data-id="${escapeHtml(f.finding_id)}" type="button">👁 Trail</button>
+          ${acts.map(([a, lbl]) => `<button class="sm ghost fnd-act" data-id="${escapeHtml(f.finding_id)}" data-act="${a}" type="button">${lbl}</button>`).join("")}
+        </div></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+    $("findingArea").innerHTML = html;
+    $("findingArea").querySelectorAll(".fnd-act").forEach(btn => {
+      btn.addEventListener("click", () => actFinding(btn.dataset.id, btn.dataset.act));
+    });
+    $("findingArea").querySelectorAll(".fnd-view").forEach(btn => {
+      btn.addEventListener("click", () => showLineage(btn.dataset.id));
+    });
+  }
+
+  async function actFinding(id, action) {
+    if (action === "map") return raiseMap(id);
+    let note = "", reason = "";
+    if (["review", "approve", "lock"].includes(action)) {
+      note = prompt("Decision note (required):") || "";
+      if (!note.trim()) return;
+    }
+    if (action === "return") {
+      reason = prompt("Reason for returning to the auditor (required):") || "";
+      if (!reason.trim()) return;
+    }
+    if (action === "reopen") {
+      reason = prompt("Reason for re-opening this locked finding (required):") || "";
+      if (!reason.trim()) return;
+    }
+    try {
+      await regApi("/api/findings", "POST", { action, finding_id: id, note, reason });
+      await loadRegister();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function raiseMap(findingId) {
+    const actionPlan = prompt("Agreed management action (leave blank to use the audit recommendation):") ?? "";
+    if (actionPlan === null) return;
+    const owner = prompt("Action owner name (e.g. Branch Manager) and linked user id, comma separated:", "Branch Manager") || "";
+    const target = prompt("Target completion date (YYYY-MM-DD):", new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10)) || "";
+    const [ownerName, ownerId] = owner.split(",").map(x => (x || "").trim());
+    try {
+      const data = await regApi("/api/tickets", "POST", {
+        action: "create",
+        finding_id: findingId,
+        action_plan: actionPlan,
+        owner_name: ownerName,
+        owner_user_id: Number(ownerId || 0),
+        target_date: target,
+      });
+      alert(`Follow-up ticket ${data.ticket.ticket_id} raised (target ${data.ticket.target_date || "n/a"}).`);
+      await loadRegister();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function showLineage(findingId) {
+    try {
+      const data = await regApi(`/api/lineage?entity_type=finding&entity_id=${encodeURIComponent(findingId)}&verify=1`);
+      const lines = (data.versions || []).map(v =>
+        `#${v.seq} ${v.action} → ${v.state} · ${v.actor_username} (${v.actor_role}) · ${v.recorded_at}` +
+        (v.note ? `\n    note: ${v.note}` : "") + (v.reason ? `\n    reason: ${v.reason}` : "")
+      );
+      const verdict = data.integrity?.intact ? "✅ Hash chain intact" : `❌ TAMPER DETECTED at version ${data.integrity?.broken_at_seq}`;
+      alert(`${verdict}\n\n${lines.join("\n")}\n\nhead: ${data.integrity?.head_hash || "—"}`);
+    } catch (e) { alert(e.message); }
+  }
+
+  // -------- review queue -----------------------------------------------
+  async function loadReviewQueue() {
+    if (!session.authenticated) return;
+    try {
+      const data = await regApi("/api/review-queue");
+      const q = data.queue || {};
+      const kpi = (v, l) => `<div class="kpi"><div class="kpi-v">${v}</div><div class="kpi-l">${escapeHtml(l)}</div></div>`;
+      $("queueKpis").innerHTML = [
+        kpi(q.to_review_count || 0, "To review"),
+        kpi(q.to_approve_count || 0, "To approve"),
+        kpi(q.to_lock_count || 0, "To lock"),
+        kpi(q.returned_to_me_count || 0, "Returned to me"),
+      ].join("");
+      const groups = [
+        ["to_review", "🔎 Awaiting my review", "review"],
+        ["to_approve", "✅ Awaiting my approval", "approve"],
+        ["to_lock", "🔒 Awaiting lock", "lock"],
+        ["returned_to_me", "↩ Returned to me", "submit"],
+      ];
+      let html = `<div class="reg-note" style="margin-bottom:8px;">Scope: ${escapeHtml(q.scope || "")}</div>`;
+      for (const [key, label] of groups) {
+        const items = q[key] || [];
+        html += `<div class="sec-block"><div class="sec-title">${label} (${items.length})</div>`;
+        if (!items.length) {
+          html += `<div class="muted">Nothing pending.</div>`;
+        } else {
+          html += `<div class="table-scroll"><table class="reg-tbl"><thead><tr><th>ID</th><th>Branch</th><th>Finding</th><th>Severity</th><th>State</th><th></th></tr></thead><tbody>`;
+          for (const f of items.slice(0, 40)) {
+            html += `<tr>
+              <td><code>${escapeHtml(f.finding_id)}</code></td>
+              <td>${escapeHtml(f.branch_code)}</td>
+              <td>${escapeHtml(f.finding_title || "")}</td>
+              <td>${sevChip(f.severity)}</td>
+              <td>${statePill(f.status)}</td>
+              <td><div class="reg-actions">
+                ${key === "to_review" ? `<button class="sm ghost q-act" data-id="${escapeHtml(f.finding_id)}" data-act="review">🔎 Accept</button>
+                  <button class="sm del q-act" data-id="${escapeHtml(f.finding_id)}" data-act="return">↩ Return</button>` : ""}
+                ${key === "to_approve" ? `<button class="sm emerald q-act" data-id="${escapeHtml(f.finding_id)}" data-act="approve">✅ Approve</button>` : ""}
+                ${key === "to_lock" ? `<button class="sm gold q-act" data-id="${escapeHtml(f.finding_id)}" data-act="lock">🔒 Lock</button>` : ""}
+                ${key === "returned_to_me" ? `<button class="sm q-act" data-id="${escapeHtml(f.finding_id)}" data-act="submit">📤 Resubmit</button>` : ""}
+              </div></td>
+            </tr>`;
+          }
+          html += `</tbody></table></div>`;
+        }
+        html += `</div>`;
+      }
+      $("queueArea").innerHTML = html;
+      $("queueArea").querySelectorAll(".q-act").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          await actFinding(btn.dataset.id, btn.dataset.act);
+          await loadReviewQueue();
+        });
+      });
+    } catch (e) {
+      $("queueArea").textContent = `⚠️ ${e.message}`;
+    }
+  }
+
+  // -------- follow-up / MAP --------------------------------------------
+  async function loadTickets() {
+    if (!session.authenticated) return;
+    try {
+      const filter = $("tktFilter").value;
+      const qs = filter === "overdue" ? "?overdue=1" : (filter ? `?state=${encodeURIComponent(filter)}` : "");
+      const data = await regApi(`/api/tickets${qs}`);
+      const tickets = data.tickets || [];
+      const open = tickets.filter(t => t.state !== "Closed");
+      const overdue = tickets.filter(t => (t.ageing?.days || 0) > 0 && t.state !== "Closed");
+      const kpi = (v, l) => `<div class="kpi"><div class="kpi-v">${v}</div><div class="kpi-l">${escapeHtml(l)}</div></div>`;
+      $("ticketKpis").innerHTML = [
+        kpi(tickets.length, "Tickets"),
+        kpi(open.length, "Open"),
+        kpi(overdue.length, "Overdue"),
+        kpi(tickets.length - open.length, "Closed"),
+      ].join("");
+      if (!tickets.length) {
+        $("ticketArea").textContent = "No follow-up tickets in your scope yet. Approved findings can be converted into a MAP item from the Finding Register.";
+        return;
+      }
+      let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+        <th>Ticket</th><th>Branch</th><th>Finding</th><th>Owner</th><th>Target</th><th>Ageing</th><th>State</th><th>Actions</th>
+        </tr></thead><tbody>`;
+      for (const t of tickets.slice(0, 120)) {
+        const days = t.ageing?.days || 0;
+        const ageTxt = t.state === "Closed" ? "closed" : (days > 0 ? `<span class="chip high">${days}d overdue</span>` : `due in ${Math.abs(days)}d`);
+        html += `<tr>
+          <td><code>${escapeHtml(t.ticket_id)}</code></td>
+          <td>${escapeHtml(t.branch_code)}</td>
+          <td>${escapeHtml(String(t.finding_title || "").slice(0, 60))}</td>
+          <td>${escapeHtml(t.owner_name || "—")}</td>
+          <td>${escapeHtml(t.target_date || "—")}</td>
+          <td>${ageTxt}</td>
+          <td>${statePill(t.state)}</td>
+          <td><div class="reg-actions">
+            ${t.state !== "Closed" ? `<button class="sm ghost tkt-up" data-id="${escapeHtml(t.ticket_id)}" type="button">📝 Progress</button>` : ""}
+            ${t.state === "Ready for Verification" && can("verify_remediation") ? `<button class="sm emerald tkt-verify" data-id="${escapeHtml(t.ticket_id)}" type="button">✅ Verify &amp; close</button>` : ""}
+          </div></td>
+        </tr>`;
+      }
+      html += `</tbody></table></div>`;
+      $("ticketArea").innerHTML = html;
+      $("ticketArea").querySelectorAll(".tkt-up").forEach(btn => {
+        btn.addEventListener("click", () => updateTicket(btn.dataset.id));
+      });
+      $("ticketArea").querySelectorAll(".tkt-verify").forEach(btn => {
+        btn.addEventListener("click", () => verifyTicket(btn.dataset.id));
+      });
+    } catch (e) {
+      $("ticketArea").textContent = `⚠️ ${e.message}`;
+    }
+  }
+
+  async function updateTicket(id) {
+    const note = prompt("Progress note (recorded with your name & timestamp):") || "";
+    if (!note.trim()) return;
+    const state = prompt("New state — Open / In-Progress / Overdue / Ready for Verification", "In-Progress") || "";
+    const evidence = prompt("Evidence reference (optional):", "") || "";
+    try {
+      await regApi("/api/tickets", "POST", { action: "update", ticket_id: id, progress_note: note, state, evidence });
+      await loadTickets();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function verifyTicket(id) {
+    const evidence = prompt("Reference the remediation evidence you inspected (required):") || "";
+    if (!evidence.trim()) return;
+    const note = prompt("Verification note (optional):", "") || "";
+    try {
+      const data = await regApi("/api/tickets", "POST", { action: "verify", ticket_id: id, evidence, note });
+      alert(`Ticket ${data.ticket.ticket_id} closed and the finding marked Rectified.`);
+      await loadTickets();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function refreshRegisterBadges() {
+    try {
+      const data = await regApi("/api/dashboard");
+      const d = data.dashboard || {};
+      $("queueBadge").textContent = String(d.review_queue?.to_review ?? 0);
+      $("ticketBadge").textContent = String(d.tickets?.overdue ?? 0);
+      $("branchBadge").textContent = String(d.branch_count ?? 0);
+    } catch { /* unauthenticated or offline — badges stay at their defaults */ }
+  }
+
+  // -------- wiring ------------------------------------------------------
+  $("btnRefreshRegister").addEventListener("click", loadRegister);
+  $("btnRefreshQueue").addEventListener("click", loadReviewQueue);
+  $("btnRefreshTickets").addEventListener("click", loadTickets);
+  $("btnCreateEngagement").addEventListener("click", createEngagement);
+  $("brDistrict").addEventListener("change", renderBranches);
+  $("brSearch").addEventListener("input", renderBranches);
+  $("fndStatus").addEventListener("change", renderFindingRegister);
+  $("fndSeverity").addEventListener("change", renderFindingRegister);
+  $("fndSearch").addEventListener("input", renderFindingRegister);
+  $("tktFilter").addEventListener("change", loadTickets);
+
 
   initAuth();
 </script>

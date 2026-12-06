@@ -48,6 +48,8 @@ from .exporter import (
     reports_to_structured_findings,
 )
 from .pdf_processor import PdfOcrEngine
+from .audit_repository import Actor, AuditRepository, scope_label, scope_of
+from .redaction import PiiRedactor
 from .security import (
     ROLE_BY_CODE,
     SUPPORTED_DOC_EXTENSIONS,
@@ -164,6 +166,7 @@ class AuditTelegramBot:
         engine: AuditEngine,
         logger: logging.Logger,
         ocr_engine: PdfOcrEngine | None = None,
+        audit_repo: "AuditRepository | None" = None,
     ) -> None:
         self.settings = settings
         self.access = access
@@ -171,6 +174,7 @@ class AuditTelegramBot:
         self.engine = engine
         self.logger = logger
         self.ocr_engine = ocr_engine
+        self.audit_repo = audit_repo
         self._last_reports: dict[int, AuditReport] = {}
         self._last_findings: dict[int, str] = {}
         self._audit_baskets: dict[int, list[AuditReport]] = {}
@@ -179,6 +183,7 @@ class AuditTelegramBot:
         self._active_uploads: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task] = set()
         self._backfill_running: bool = False
+        self._pending_redactors: dict[int, "PiiRedactor"] = {}
 
     def _get_basket(self, user_id: int) -> list[AuditReport]:
         if user_id in self._audit_baskets:
@@ -229,6 +234,28 @@ class AuditTelegramBot:
                 self.store.append_user_history(user_id, report.to_dict())
             except Exception as exc:
                 self.logger.warning("Failed persisting finding history for %s: %s", user_id, exc)
+
+    @staticmethod
+    def _rehydrate_report(report: "AuditReport | None", redactor: "PiiRedactor | None") -> "AuditReport | None":
+        """Restore real customer identifiers inside a model-generated report (local only)."""
+        if report is None or redactor is None or not redactor.token_count:
+            return report
+        try:
+            for name in (
+                "condition", "criteria", "root_cause", "risk_type", "risk_severity",
+                "control_gap", "potential_impact", "recommendation", "verification_evidence",
+                "annex_title", "finding_title", "action_owner", "mgmt_response",
+            ):
+                value = getattr(report, name, "")
+                if isinstance(value, str) and value:
+                    setattr(report, name, redactor.rehydrate(value))
+            report.annex_rows = [
+                [redactor.rehydrate(str(cell)) if isinstance(cell, str) else cell for cell in row]
+                for row in (report.annex_rows or [])
+            ]
+        except Exception:  # re-hydration must never break analysis
+            return report
+        return report
 
     def _log_persistent(self, update: Update, action: str, detail: str = "", status: str = "OK") -> None:
         user = update.effective_user
@@ -796,6 +823,129 @@ class AuditTelegramBot:
             parse_mode=ParseMode.HTML,
         )
 
+    # ------------------------------------------------------------------ #
+    # Enterprise register commands (field companion for the 30-branch pilot)
+    # ------------------------------------------------------------------ #
+    def _actor_for(self, user_id: int, username: str) -> "Actor | None":
+        if self.audit_repo is None:
+            return None
+        info = self.access.get_user_role_info(user_id)
+        return Actor(
+            user_id=int(user_id),
+            username=str(username or "unknown"),
+            role=str(info.get("role") or "auditor"),
+            role_label=str(info.get("role_label") or ""),
+            is_admin=self.access.is_admin(user_id),
+            permissions=dict(info.get("permissions") or {}),
+            districts=list(info.get("districts") or []),
+            branches=list(info.get("branches") or []),
+            unit=str(info.get("unit") or ""),
+        )
+
+    async def cmd_queue(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if user is None or not self._authorized(update, user.id, "queue"):
+            return
+        actor = self._actor_for(user.id, user.username or user.full_name)
+        if actor is None:
+            await update.message.reply_text("Enterprise register is not available on this deployment.")
+            return
+        queue = self.audit_repo.review_queue(actor)
+        lines = [
+            f"<b>🗂️ My Review Queue</b>\n<i>{html.escape(str(queue.get('scope') or ''))}</i>\n",
+            f"🔎 To review: <b>{queue.get('to_review_count', 0)}</b>",
+            f"✅ To approve: <b>{queue.get('to_approve_count', 0)}</b>",
+            f"🔒 To lock: <b>{queue.get('to_lock_count', 0)}</b>",
+            f"↩️ Returned to me: <b>{queue.get('returned_to_me_count', 0)}</b>",
+        ]
+        for label, key in (("Review", "to_review"), ("Approve", "to_approve"), ("Lock", "to_lock")):
+            bucket = queue.get(key) or []
+            if not bucket:
+                continue
+            lines.append(f"\n<b>— {label} —</b>")
+            for item in bucket[:5]:
+                lines.append(
+                    f"• <code>{html.escape(str(item.get('finding_id')))}</code> "
+                    f"{html.escape(str(item.get('finding_title'))[:60])} "
+                    f"({html.escape(str(item.get('branch_code')))} · {html.escape(str(item.get('severity')))}"
+                )
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def cmd_tickets(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if user is None or not self._authorized(update, user.id, "tickets"):
+            return
+        actor = self._actor_for(user.id, user.username or user.full_name)
+        if actor is None:
+            await update.message.reply_text("Enterprise register is not available on this deployment.")
+            return
+        tickets = self.audit_repo.list_tickets(actor, overdue=True)
+        if not tickets:
+            await update.message.reply_text("✅ No overdue Management Action Plan items in your scope.")
+            return
+        lines = [f"<b>⏰ Overdue Action Plan Items ({len(tickets)})</b>\n"]
+        for ticket in tickets[:10]:
+            days = ticket.get("ageing", {}).get("days", 0)
+            lines.append(
+                f"• <code>{html.escape(str(ticket.get('ticket_id')))}</code> "
+                f"{html.escape(str(ticket.get('branch_code')))} · "
+                f"{html.escape(str(ticket.get('finding_title'))[:50])} · "
+                f"<b>{days}d overdue</b> (owner: {html.escape(str(ticket.get('owner_name') or '—'))})"
+            )
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def cmd_branches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if user is None or not self._authorized(update, user.id, "branches"):
+            return
+        actor = self._actor_for(user.id, user.username or user.full_name)
+        if actor is None:
+            await update.message.reply_text("Enterprise register is not available on this deployment.")
+            return
+        branches = self.audit_repo.list_branches(actor)
+        overdue = [b for b in branches if (b.get("cycle") or {}).get("state") == "Overdue"]
+        lines = [
+            f"<b>🏦 Branch Register</b> ({len(branches)} in your scope)\n",
+            f"<i>{html.escape(str(scope_label(scope_of(actor))))}</i>\n",
+            f"⚠️ Overdue audits: <b>{len(overdue)}</b>",
+        ]
+        for branch in branches[:12]:
+            cycle = branch.get("cycle") or {}
+            stats = branch.get("stats") or {}
+            lines.append(
+                f"• <code>{html.escape(str(branch.get('code')))}</code> {html.escape(str(branch.get('name')))} — "
+                f"{html.escape(str(stats.get('rating', 'Not rated')))} · "
+                f"{stats.get('findings', 0)} findings · {html.escape(str(cycle.get('state', '')))}"
+            )
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def cmd_engage(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if user is None or not self._authorized(update, user.id, "engage"):
+            return
+        actor = self._actor_for(user.id, user.username or user.full_name)
+        if actor is None:
+            await update.message.reply_text("Enterprise register is not available on this deployment.")
+            return
+        args = list(context.args or [])
+        if not args:
+            await update.message.reply_text("Usage: <code>/engage ADE-002 2026-12</code>", parse_mode=ParseMode.HTML)
+            return
+        branch_code = args[0].upper()
+        period = args[1] if len(args) > 1 else ""
+        try:
+            engagement = self.audit_repo.create_engagement(actor, branch_code, period=period)
+        except Exception as exc:  # noqa: BLE001 - surface the domain message to the user
+            await update.message.reply_text(f"⚠️ {exc}")
+            return
+        self._log_persistent(user.id, user.username or "unknown", "ENGAGEMENT_CREATE", engagement["engagement_id"])
+        await update.message.reply_text(
+            f"✅ Engagement <code>{html.escape(engagement['engagement_id'])}</code> opened for "
+            f"<b>{html.escape(str(engagement['branch_name']))}</b> ({html.escape(str(engagement['period']))}).\n"
+            f"Start fieldwork from the Mini App → Engagements.",
+            parse_mode=ParseMode.HTML,
+        )
+
     async def cmd_logs(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._require_auth(update, "/logs"):
             return
@@ -1049,21 +1199,30 @@ class AuditTelegramBot:
                 "is there any exception",
                 "what about ",
             )
+            # Confidentiality guardrail: pseudonymise before any third-party model call.
+            redactor = PiiRedactor(enabled=bool(self.settings.redact_pii_before_llm))
             if pending is not None:
                 combined = f"{pending['original_finding']} — Clarification: {finding_text}"
-                analyzed_input = combined
+                analyzed_input = redactor.mask(combined).text
                 result: ClarificationRequest | AuditReport = await asyncio.to_thread(
-                    self.engine.analyze_finding, combined
+                    self.engine.analyze_finding, analyzed_input
                 )
             elif (
                 user_id in self._last_findings
                 and finding_text.lower().startswith(followup_prefixes)
             ):
-                analyzed_input = f"{self._last_findings[user_id]} — Follow-up: {finding_text}"
+                combined = f"{self._last_findings[user_id]} — Follow-up: {finding_text}"
+                analyzed_input = redactor.mask(combined).text
                 result = await asyncio.to_thread(self.engine.analyze_finding, analyzed_input)
             else:
                 analyzed_input = finding_text
-                result = await asyncio.to_thread(self.engine.analyze_or_clarify, finding_text, True)
+                result = await asyncio.to_thread(
+                    self.engine.analyze_or_clarify, redactor.mask(finding_text).text, True
+                )
+            self._pending_redactors[user_id] = redactor
+            self._last_findings[user_id] = finding_text
+            if isinstance(result, AuditReport):
+                result = self._rehydrate_report(result, redactor) or result
 
             if isinstance(result, ClarificationRequest):
                 self._pending_clarifications[user_id] = {
@@ -1152,7 +1311,13 @@ class AuditTelegramBot:
 
         await self._safe_typing(update)
         try:
-            report = await asyncio.to_thread(self.engine.analyze_finding, combined)
+            redactor = self._pending_redactors.get(user_id) or PiiRedactor(
+                enabled=bool(self.settings.redact_pii_before_llm)
+            )
+            report = await asyncio.to_thread(
+                self.engine.analyze_finding, redactor.mask(combined).text
+            )
+            report = self._rehydrate_report(report, redactor) or report
             self._save_last_report(user_id, report, combined)
             self._log_persistent(update, "ANALYZE_CLARIFIED", f"[{report.audit_area}] {report.finding_title[:80]}")
             await self._reply_chunks(
@@ -1193,7 +1358,13 @@ class AuditTelegramBot:
         if query.data == "audit_deep":
             target_input = last_finding or report.condition
             try:
-                deep_report = await asyncio.to_thread(self.engine.analyze_finding, target_input, True)
+                redactor = self._pending_redactors.get(user_id) or PiiRedactor(
+                    enabled=bool(self.settings.redact_pii_before_llm)
+                )
+                deep_report = await asyncio.to_thread(
+                    self.engine.analyze_finding, redactor.mask(target_input).text, True
+                )
+                deep_report = self._rehydrate_report(deep_report, redactor) or deep_report
                 self._last_reports[user_id] = deep_report
                 await self._reply_chunks(
                     update,
@@ -1421,6 +1592,10 @@ async def _register_bot_menu(app: Application, logger: logging.Logger) -> None:
         BotCommand("export_batch", "Export Batch (Working Paper + Master Excel + Mgmt Report)"),
         BotCommand("clear_batch", "Clear saved findings in your current batch"),
         BotCommand("logs", "View persistent audit activity & finding logs"),
+        BotCommand("queue", "My review / approval queue (findings awaiting action)"),
+        BotCommand("tickets", "Overdue Management Action Plan follow-ups"),
+        BotCommand("branches", "Branch register coverage, ratings & open findings"),
+        BotCommand("engage", "Open a branch engagement (e.g. /engage ADE-002 2026-12)"),
         BotCommand("rename_doc", "(Admin) Rename a document's official procedure title"),
         BotCommand("backfill_vectors", "(Admin) Generate semantic vectors for existing docs"),
         BotCommand("users", "(Admin) View authorized audit users & admins"),
@@ -1444,6 +1619,7 @@ async def _run_unified_webhook_server(
     access: AccessController,
     engine: AuditEngine,
     logger: logging.Logger,
+    audit_repo: AuditRepository | None = None,
 ) -> None:
     """Run Telegram webhook alongside /health and the Telegram Mini App / Portal on one port."""
     secret_tok = hashlib.sha256(settings.telegram_bot_token.encode("utf-8")).hexdigest()[:32]
@@ -1468,7 +1644,9 @@ async def _run_unified_webhook_server(
                 "secret_token": secret_tok,
             },
         ),
-        *build_web_handlers(settings, store, logger, access=access, engine=engine, bot=app.bot),
+        *build_web_handlers(
+            settings, store, logger, access=access, engine=engine, bot=app.bot, audit_repo=audit_repo
+        ),
     ]
     tornado_app = tornado.web.Application(handlers)
     http_server = TornadoHTTPServer(tornado_app, max_buffer_size=50 * 1024 * 1024)
@@ -1530,7 +1708,25 @@ def run_telegram_bot(
     except Exception as exc:
         logger.warning("Could not load dynamic RBAC users at startup: %s", exc)
 
-    bot_handler = AuditTelegramBot(settings, access, store, engine, logger, ocr_engine=ocr_engine)
+    audit_repo: AuditRepository | None = None
+    try:
+        from .audit_repository import AuditRepository as _AuditRepository
+
+        audit_repo = _AuditRepository(store, logger=logger)
+        seed = audit_repo.ensure_seeded()
+        logger.info(
+            "Audit register ready | backend=%s | seeded=%s | branches=%s | districts=%s",
+            audit_repo.store.backend,
+            seed.get("seeded"),
+            seed.get("branches"),
+            seed.get("districts"),
+        )
+    except Exception as exc:
+        logger.warning("Enterprise audit register unavailable at startup: %s", exc)
+
+    bot_handler = AuditTelegramBot(
+        settings, access, store, engine, logger, ocr_engine=ocr_engine, audit_repo=audit_repo
+    )
 
     async def _post_init(application: Application) -> None:
         await _register_bot_menu(application, logger)
@@ -1554,6 +1750,10 @@ def run_telegram_bot(
     app.add_handler(CommandHandler("add_user", bot_handler.cmd_add_user))
     app.add_handler(CommandHandler("remove_user", bot_handler.cmd_remove_user))
     app.add_handler(CommandHandler("logs", bot_handler.cmd_logs))
+    app.add_handler(CommandHandler("queue", bot_handler.cmd_queue))
+    app.add_handler(CommandHandler("tickets", bot_handler.cmd_tickets))
+    app.add_handler(CommandHandler("branches", bot_handler.cmd_branches))
+    app.add_handler(CommandHandler("engage", bot_handler.cmd_engage))
     app.add_handler(CommandHandler("delete_doc", bot_handler.cmd_delete_doc))
     app.add_handler(CommandHandler("export_docx", bot_handler.cmd_export_docx))
     app.add_handler(CommandHandler("export_xlsx", bot_handler.cmd_export_xlsx))
@@ -1576,7 +1776,9 @@ def run_telegram_bot(
     )
 
     if settings.webhook_url:
-        asyncio.run(_run_unified_webhook_server(app, settings, store, access, engine, logger))
+        asyncio.run(
+            _run_unified_webhook_server(app, settings, store, access, engine, logger, audit_repo=audit_repo)
+        )
     else:
         _start_health_server(settings.health_port, logger)
         logger.info("Running in POLLING mode")

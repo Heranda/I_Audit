@@ -95,6 +95,9 @@ class Settings:
     chunk_overlap_chars: int = 150
     min_relevance_score: float = 0.04
 
+    # Confidentiality guardrail: mask customer PII before any third-party LLM call
+    redact_pii_before_llm: bool = True
+
     # Storage & Deployment
     knowledge_base_dir: Path = BASE_DIR / "knowledge_base"
     db_path: Path = BASE_DIR / "data" / "knowledge_base.db"
@@ -155,6 +158,7 @@ class Settings:
             ocr_dpi=int(os.getenv("OCR_DPI", "150")),
             ocr_language=os.getenv("OCR_LANGUAGE", "eng").strip() or "eng",
             top_k_chunks=int(os.getenv("TOP_K_CHUNKS", "6")),
+            redact_pii_before_llm=_parse_bool(os.getenv("REDACT_PII_BEFORE_LLM"), True),
             chunk_size_chars=int(os.getenv("CHUNK_SIZE_CHARS", "1000")),
             chunk_overlap_chars=int(os.getenv("CHUNK_OVERLAP_CHARS", "150")),
             min_relevance_score=float(os.getenv("MIN_RELEVANCE_SCORE", "0.05")),

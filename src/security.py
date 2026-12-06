@@ -16,12 +16,21 @@ from urllib.parse import parse_qsl
 
 
 PERMISSION_KEYS: tuple[tuple[str, str], ...] = (
-    ("analyze_findings", "Analyze Findings & Draft Memos"),
+    ("analyze_findings", "Analyze Findings & Draft Memos (AI)"),
+    ("create_findings", "Create & Draft Findings in the Register"),
+    ("submit_findings", "Submit Findings for Review"),
+    ("review_findings", "Review Team / Unit Findings"),
+    ("approve_reports", "Approve Branch Reports & Findings"),
+    ("lock_reports", "Lock Final Reports (Immutable)"),
+    ("reopen_reports", "Re-open Locked Findings (with reason)"),
+    ("manage_engagements", "Create & Manage Branch Engagements"),
+    ("manage_maps", "Raise & Update Follow-Up Action Plans"),
+    ("verify_remediation", "Verify & Close Remediation Evidence"),
     ("export_working_paper", "Export Working Paper (.docx)"),
     ("export_master_xlsx", "Export 14-Sheet Master (.xlsx)"),
     ("export_mgmt_report", "Export Management Report (.docx)"),
-    ("review_findings", "Review Team / Unit Findings"),
-    ("approve_reports", "Approve & Finalize Audit Reports"),
+    ("view_all_branches", "View All Branches (no district restriction)"),
+    ("manage_audit_plan", "Manage Branch Register & Audit Plan"),
     ("view_own_logs", "View Own Activity & History Logs"),
     ("view_all_logs", "View Department-Wide Audit Logs"),
     ("upload_kb", "Upload / Delete Confidential KB Docs"),
@@ -30,11 +39,20 @@ PERMISSION_KEYS: tuple[tuple[str, str], ...] = (
 
 _BASE_AUDITOR_PERMS: dict[str, bool] = {
     "analyze_findings": True,
+    "create_findings": True,
+    "submit_findings": True,
+    "review_findings": False,
+    "approve_reports": False,
+    "lock_reports": False,
+    "reopen_reports": False,
+    "manage_engagements": False,
+    "manage_maps": False,
+    "verify_remediation": True,
     "export_working_paper": True,
     "export_master_xlsx": True,
     "export_mgmt_report": True,
-    "review_findings": False,
-    "approve_reports": False,
+    "view_all_branches": False,
+    "manage_audit_plan": False,
     "view_own_logs": True,
     "view_all_logs": False,
     "upload_kb": False,
@@ -44,12 +62,47 @@ _BASE_AUDITOR_PERMS: dict[str, bool] = {
 _SUPERVISOR_PERMS: dict[str, bool] = {
     **_BASE_AUDITOR_PERMS,
     "review_findings": True,
+    "manage_engagements": True,
+    "manage_maps": True,
+    "verify_remediation": True,
     "view_all_logs": True,
 }
 
 _MANAGER_PERMS: dict[str, bool] = {
     **_SUPERVISOR_PERMS,
     "approve_reports": True,
+    "lock_reports": True,
+}
+
+_QA_PERMS: dict[str, bool] = {
+    **_BASE_AUDITOR_PERMS,
+    "analyze_findings": False,
+    "create_findings": False,
+    "submit_findings": False,
+    "review_findings": True,
+    "view_all_branches": True,
+    "view_all_logs": True,
+}
+
+_READONLY_ALL_PERMS: dict[str, bool] = {
+    **_BASE_AUDITOR_PERMS,
+    "analyze_findings": False,
+    "create_findings": False,
+    "submit_findings": False,
+    "export_working_paper": False,
+    "export_master_xlsx": False,
+    "view_all_branches": True,
+}
+
+_MAP_OWNER_PERMS: dict[str, bool] = {
+    **_BASE_AUDITOR_PERMS,
+    "analyze_findings": False,
+    "create_findings": False,
+    "submit_findings": False,
+    "export_working_paper": False,
+    "export_master_xlsx": False,
+    "review_findings": False,
+    "manage_maps": True,
 }
 
 _ADMIN_EXEC_PERMS: dict[str, bool] = {
@@ -156,6 +209,48 @@ AUDIT_ROLES: tuple[dict[str, Any], ...] = (
         "permissions": dict(_ADMIN_EXEC_PERMS),
     },
     {
+        "code": "audit_manager",
+        "label": "Operation Audit Manager (Branch Report Lock)",
+        "tier": "Management & Review",
+        "default_is_admin": False,
+        "permissions": dict(_MANAGER_PERMS),
+    },
+    {
+        "code": "qa_reviewer",
+        "label": "Quality Assurance Reviewer (QAIP)",
+        "tier": "Management & Review",
+        "default_is_admin": False,
+        "permissions": dict(_QA_PERMS),
+    },
+    {
+        "code": "branch_manager",
+        "label": "Branch Manager (Action Plan Owner)",
+        "tier": "Business & Management",
+        "default_is_admin": False,
+        "permissions": dict(_MAP_OWNER_PERMS),
+    },
+    {
+        "code": "district_business_director",
+        "label": "District Business Director",
+        "tier": "Business & Management",
+        "default_is_admin": False,
+        "permissions": dict(_READONLY_ALL_PERMS),
+    },
+    {
+        "code": "executive_top_mgmt",
+        "label": "Chief Executive / Top Management",
+        "tier": "Executive & Board",
+        "default_is_admin": False,
+        "permissions": dict(_READONLY_ALL_PERMS),
+    },
+    {
+        "code": "audit_committee_member",
+        "label": "Board Audit Committee Member",
+        "tier": "Executive & Board",
+        "default_is_admin": False,
+        "permissions": dict(_READONLY_ALL_PERMS),
+    },
+    {
         "code": "auditor",
         "label": "General Auditor",
         "tier": "General",
@@ -174,6 +269,26 @@ AUDIT_ROLES: tuple[dict[str, Any], ...] = (
 ROLE_BY_CODE: dict[str, dict[str, Any]] = {r["code"]: r for r in AUDIT_ROLES}
 
 
+def _clean_code_list(raw: Any) -> list[str]:
+    """Normalise a district/branch code list coming from JSON, CSV, or a form."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [p for seg in raw.split(",") for p in seg.split()]
+    elif isinstance(raw, (list, tuple, set)):
+        parts = [str(p) for p in raw]
+    else:
+        parts = [str(raw)]
+    out: list[str] = []
+    for part in parts:
+        code = str(part).strip().upper()
+        if not code:
+            continue
+        if re.fullmatch(r"[A-Z0-9\-]{1,12}", code) and code not in out:
+            out.append(code)
+    return out[:60]
+
+
 def normalize_role_code(raw_role: str) -> str:
     txt = " ".join(str(raw_role or "").strip().lower().replace("-", "_").split())
     if txt in ROLE_BY_CODE:
@@ -182,6 +297,18 @@ def normalize_role_code(raw_role: str) -> str:
     if slug in ROLE_BY_CODE:
         return slug
     aliases = (
+        ("quality_assurance", "qa_reviewer"),
+        ("qaip", "qa_reviewer"),
+        ("qa_review", "qa_reviewer"),
+        ("audit_manager", "audit_manager"),
+        ("branch_manager", "branch_manager"),
+        ("branch_mgr", "branch_manager"),
+        ("business_director", "district_business_director"),
+        ("executive", "executive_top_mgmt"),
+        ("ceo", "executive_top_mgmt"),
+        ("top_mgmt", "executive_top_mgmt"),
+        ("board", "audit_committee_member"),
+        ("audit_committee", "audit_committee_member"),
         ("chief", "chief_audit_officer"),
         ("ciao", "chief_audit_officer"),
         ("director", "audit_director"),
@@ -296,7 +423,10 @@ class AccessController:
 
     def get_user_role_info(self, user_id: int | None) -> dict[str, Any]:
         if user_id is None:
-            return {"role": "guest", "role_label": "Guest", "unit": "", "is_admin": False, "permissions": {}}
+            return {
+                "role": "guest", "role_label": "Guest", "unit": "", "is_admin": False,
+                "permissions": {}, "districts": [], "branches": [],
+            }
         if user_id in self.env_admin_ids:
             dyn = self.dynamic_users.get(user_id)
             code = normalize_role_code(str(dyn.get("role"))) if dyn else "admin"
@@ -307,6 +437,8 @@ class AccessController:
                 "unit": str(dyn.get("unit") or "") if dyn else "Root Admin",
                 "is_admin": True,
                 "permissions": dict(_ADMIN_EXEC_PERMS),
+                "districts": list(dyn.get("districts") or []) if dyn else [],
+                "branches": list(dyn.get("branches") or []) if dyn else [],
             }
         dyn = self.dynamic_users.get(user_id)
         if dyn is not None:
@@ -324,6 +456,8 @@ class AccessController:
                 "unit": str(dyn.get("unit") or ""),
                 "is_admin": is_adm,
                 "permissions": perms,
+                "districts": list(dyn.get("districts") or []),
+                "branches": list(dyn.get("branches") or []),
             }
         if user_id in self.allowed_ids:
             spec = ROLE_BY_CODE["auditor"]
@@ -337,8 +471,13 @@ class AccessController:
                 "unit": "",
                 "is_admin": False,
                 "permissions": perms,
+                "districts": [],
+                "branches": [],
             }
-        return {"role": "unauthorized", "role_label": "Unauthorized", "unit": "", "is_admin": False, "permissions": {}}
+        return {
+            "role": "unauthorized", "role_label": "Unauthorized", "unit": "", "is_admin": False,
+            "permissions": {}, "districts": [], "branches": [],
+        }
 
     def has_permission(self, user_id: int | None, permission: str) -> bool:
         if user_id is None or not self.is_authorized(user_id):
@@ -368,6 +507,8 @@ class AccessController:
                 "is_admin": is_adm,
                 "label": str(item.get("label") or "").strip()[:80],
                 "unit": str(item.get("unit") or "").strip()[:80],
+                "districts": _clean_code_list(item.get("districts")),
+                "branches": _clean_code_list(item.get("branches")),
                 "added_by": int(item.get("added_by") or 0),
                 "added_at": str(item.get("added_at") or "").strip(),
             }
@@ -388,6 +529,8 @@ class AccessController:
         added_by: int = 0,
         unit: str = "",
         is_admin: bool | None = None,
+        districts: Iterable[str] | None = None,
+        branches: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         uid = int(user_id)
         if uid <= 0:
@@ -397,12 +540,15 @@ class AccessController:
         resolved_admin = bool(spec["default_is_admin"]) if is_admin is None else bool(is_admin)
         if uid in self.env_admin_ids and not resolved_admin:
             raise ValueError("Environment-configured root Admin cannot be demoted.")
+        previous = self.dynamic_users.get(uid, {})
         rec = {
             "user_id": uid,
             "role": norm_role,
             "is_admin": resolved_admin,
             "label": " ".join(str(label or "").split()).strip()[:80],
             "unit": " ".join(str(unit or "").split()).strip()[:80],
+            "districts": _clean_code_list(districts) if districts is not None else list(previous.get("districts") or []),
+            "branches": _clean_code_list(branches) if branches is not None else list(previous.get("branches") or []),
             "added_by": int(added_by or 0),
             "added_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         }
@@ -451,6 +597,8 @@ class AccessController:
                     "tier": spec["tier"],
                     "is_admin": is_adm,
                     "unit": (dyn.get("unit") if dyn else "") or "",
+                    "districts": list(dyn.get("districts") or []) if dyn else [],
+                    "branches": list(dyn.get("branches") or []) if dyn else [],
                     "label": (dyn.get("label") if dyn else "") or ("Root Admin (Env)" if is_env_admin else "Env Allowed"),
                     "source": source,
                     "added_by": int(dyn.get("added_by") or 0) if dyn else 0,
