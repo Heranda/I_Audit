@@ -963,8 +963,8 @@ def render_consolidated_docx(data: dict[str, Any], bank_name: str = "") -> bytes
             [
                 [
                     m["label"],
-                    "—" if m.get("value") is None else f"{m['value']}{m['unit'] if m['unit'] != '%' else '%'}",
-                    f"{m['target']}{m['unit'] if m['unit'] != '%' else '%'}",
+                    "—" if m.get("value") is None else f"{m['value']}{'%' if m['unit'] == '%' else ' ' + m['unit']}",
+                    f"{m['target']}{'%' if m['unit'] == '%' else ' ' + m['unit']}",
                     m["status"],
                 ]
                 for m in qaip.get("metrics", [])

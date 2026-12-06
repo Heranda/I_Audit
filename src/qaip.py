@@ -213,12 +213,15 @@ def _metric(
             "standards": list(standards),
             "detail": detail,
         }
-    if unit == "%":
-        ok = value >= target if higher_is_better else value <= target
-        warn = value >= target * 0.85 if higher_is_better else value <= target * 1.15
+    # Direction, not units, decides the rating: a metric that should go up is good
+    # when it meets the target, a metric that should go down is good when it stays
+    # under it.  The amber band is a 15% tolerance.
+    if higher_is_better:
+        ok = value >= target
+        warn = value >= target * 0.85
     else:
-        ok = value <= target if higher_is_better else value >= target
-        warn = value <= target * 1.15 if higher_is_better else value >= target * 0.85
+        ok = value <= target
+        warn = value <= (target * 1.15 if target else 3.0)
     status = "Green" if ok else ("Amber" if warn else "Red")
     return {
         "key": key,
@@ -354,6 +357,7 @@ def build_qaip(
     open_tickets = len(tickets) - len(closed)
     m_overdue = _metric(
         "overdue_map", "Overdue management actions", _pct(overdue, open_tickets), 10.0,
+        higher_is_better=False,
         basis=f"{overdue} of {open_tickets} open tickets are past their target date",
         standards=["11.5", "15.2"],
     )
@@ -482,8 +486,8 @@ def render_qaip_docx(data: dict[str, Any], bank_name: str = "Bank Internal Audit
     metric_rows = [
         [
             m["label"],
-            ("—" if m["value"] is None else f"{m['value']}{m['unit'] if m['unit'] != '%' else '%'}"),
-            f"{m['target']}{m['unit'] if m['unit'] != '%' else '%'}",
+            ("—" if m["value"] is None else f"{m['value']}{'%' if m['unit'] == '%' else ' ' + m['unit']}"),
+            f"{m['target']}{'%' if m['unit'] == '%' else ' ' + m['unit']}",
             m["status"],
             ", ".join(m["standards"]),
         ]
