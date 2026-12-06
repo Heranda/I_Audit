@@ -27,6 +27,7 @@ from .audit_repository import (
 from .org_directory import pilot_summary
 
 _MAX_BODY = 2 * 1024 * 1024  # 2 MB is plenty for a finding + annex rows
+_MAX_EVIDENCE_BODY = 9 * 1024 * 1024  # base64 of a 6 MB evidence object + envelope
 
 
 class _EnterpriseBase(tornado.web.RequestHandler):
@@ -72,9 +73,9 @@ class _EnterpriseBase(tornado.web.RequestHandler):
         return actor_from_identity(identity)
 
     # -- io -----------------------------------------------------------------
-    def _body(self) -> dict[str, Any]:
+    def _body(self, max_bytes: int = _MAX_BODY) -> dict[str, Any]:
         raw = self.request.body or b""
-        if len(raw) > _MAX_BODY:
+        if len(raw) > max_bytes:
             raise AuditError("Request payload too large.", code="payload_too_large", status=413)
         if not raw:
             return {}
@@ -386,6 +387,133 @@ class SeedDemoApiHandler(_EnterpriseBase):
             self._fail(exc)
 
 
+
+
+class EvidenceApiHandler(_EnterpriseBase):
+    """GET/POST /api/evidence — immutable evidence objects with chain of custody."""
+
+    async def get(self) -> None:
+        actor = self._actor("evidence.read")
+        if actor is None:
+            return
+        try:
+            evidence_id = self.get_argument("id", "")
+            if evidence_id:
+                if self.get_argument("download", "") in {"1", "true", "yes"}:
+                    blob, record = self.repo.read_evidence(actor, evidence_id)
+                    self.set_header("Content-Type", str(record.get("content_type") or "application/octet-stream"))
+                    self.set_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{record.get("filename") or "evidence.bin"}"',
+                    )
+                    self.set_header("X-Evidence-SHA256", str(record.get("sha256") or ""))
+                    self.finish(blob)
+                    return
+                self._send({"evidence": self.repo.get_evidence(actor, evidence_id)})
+                return
+            items = self.repo.list_evidence(
+                actor,
+                entity_type=self.get_argument("entity_type", ""),
+                entity_id=self.get_argument("entity_id", ""),
+            )
+            self._send({"evidence": items, "count": len(items)})
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    async def post(self) -> None:
+        actor = self._actor("evidence.write")
+        if actor is None:
+            return
+        try:
+            body = self._body(_MAX_EVIDENCE_BODY)
+            action = str(body.get("action") or "upload")
+            if action == "upload":
+                from .evidence_store import EvidenceStore, EvidenceStoreError
+
+                try:
+                    blob = EvidenceStore.decode_upload(str(body.get("data_base64") or ""))
+                except EvidenceStoreError as exc:
+                    raise AuditError(str(exc)) from exc
+                record = self.repo.attach_evidence(
+                    actor,
+                    str(body.get("entity_type") or "finding"),
+                    str(body.get("entity_id") or ""),
+                    blob,
+                    filename=str(body.get("filename") or "evidence.bin"),
+                    content_type=str(body.get("content_type") or "application/octet-stream"),
+                    purpose=str(body.get("purpose") or "Working paper support"),
+                    retention_class=str(body.get("retention_class") or "AUDIT_EVIDENCE_7Y"),
+                    note=str(body.get("note") or ""),
+                )
+                self._send({"evidence": record}, status=201)
+                return
+            if action == "verify":
+                record = self.repo.verify_evidence(
+                    actor, str(body.get("evidence_id") or ""), note=str(body.get("note") or "")
+                )
+                self._send({"evidence": record})
+                return
+            raise AuditError(f"Unknown evidence action '{action}'.")
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+
+class BoardPackApiHandler(_EnterpriseBase):
+    """GET/POST /api/board-pack — Board/NBE pack generation and period locking."""
+
+    async def get(self) -> None:
+        actor = self._actor("board_pack.read")
+        if actor is None:
+            return
+        try:
+            if self.get_argument("periods", "") in {"1", "true", "yes"}:
+                self._send({"periods": self.repo.list_periods(actor)})
+                return
+            period = self.get_argument("period", "")
+            if self.get_argument("format", "json") == "docx":
+                blob, data = self.repo.render_board_pack(actor, period)
+                filename = f"Board_Audit_Committee_Report_{data.get('period', 'pack')}.docx"
+                self.set_header(
+                    "Content-Type",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+                self.set_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.set_header("X-Pack-SHA256", str(data.get("pack_hash") or ""))
+                self.finish(blob)
+                return
+            self._send({"pack": self.repo.board_pack(actor, period)})
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
+    async def post(self) -> None:
+        actor = self._actor("board_pack.write")
+        if actor is None:
+            return
+        try:
+            body = self._body()
+            action = str(body.get("action") or "lock")
+            period = str(body.get("period") or "")
+            if action == "lock":
+                docx_sha = str(body.get("docx_sha256") or "")
+                if not docx_sha:
+                    try:
+                        blob, data = self.repo.render_board_pack(actor, period)
+                        docx_sha = __import__("hashlib").sha256(blob).hexdigest()
+                    except Exception:  # rendering is optional for locking
+                        docx_sha = ""
+                record = self.repo.lock_period(
+                    actor, period, note=str(body.get("note") or ""), docx_sha256=docx_sha
+                )
+                self._send({"period": record})
+                return
+            if action == "unlock":
+                record = self.repo.unlock_period(actor, period, reason=str(body.get("reason") or ""))
+                self._send({"period": record})
+                return
+            raise AuditError(f"Unknown board-pack action '{action}'.")
+        except Exception as exc:  # noqa: BLE001
+            self._fail(exc)
+
 def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
     """Route table fragments merged into the main Tornado application."""
     return [
@@ -396,5 +524,7 @@ def build_enterprise_handlers(deps: dict[str, Any]) -> list[tuple[Any, ...]]:
         (r"/api/tickets/?", TicketsApiHandler, deps),
         (r"/api/dashboard/?", DashboardApiHandler, deps),
         (r"/api/lineage/?", LineageApiHandler, deps),
+        (r"/api/evidence/?", EvidenceApiHandler, deps),
+        (r"/api/board-pack/?", BoardPackApiHandler, deps),
         (r"/api/seed-demo/?", SeedDemoApiHandler, deps),
     ]

@@ -47,6 +47,13 @@ workflow for a **30-branch / 3-district pilot**:
   person names are replaced with reversible tokens **before** any Groq/Gemini call
   and re-hydrated locally; GL codes, amounts and voucher references are preserved.
 
+- **Immutable evidence custody** — evidence files are encrypted in-process, stored
+  content-addressed by SHA-256 in a private Supabase Storage bucket, re-verified on
+  every read, verified by a second officer, and sealed when the finding is locked.
+- **Board Audit Committee / NBE pack** — one-click `.docx` pack (heatmap, systemic
+  patterns, ageing, NBE summary) computed from the register, with **period locking**
+  that freezes the snapshot and its hash in the audit trail.
+
 Full details: [`docs/ENTERPRISE_GOVERNANCE.md`](docs/ENTERPRISE_GOVERNANCE.md).
 New Telegram commands: `/queue`, `/tickets`, `/branches`, `/engage ADE-002 2026-12`.
 

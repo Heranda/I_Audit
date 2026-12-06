@@ -463,6 +463,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     .st-approved { background: var(--emerald-bg); color: var(--emerald-text); }
     .st-locked { background: var(--navy); color: #fff; }
     .st-open { background: var(--amber-bg); color: var(--amber-text); }
+    .st-active { background: var(--surface); color: var(--hint); border: 1px solid var(--border); }
+    .st-verified { background: var(--emerald-bg); color: var(--emerald-text); }
+    .st-sealed { background: var(--navy); color: #fff; }
     .st-closed { background: var(--emerald-bg); color: var(--emerald-text); }
     .st-in-progress, .st-ready { background: var(--gold-soft); color: var(--gold-text); }
     .reg-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
@@ -708,6 +711,10 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <span class="nav-lbl">Follow-Up &amp; MAP</span>
         <span id="ticketBadge" class="nav-badge">0</span>
       </button>
+      <button class="nav-btn" data-tab="boardpack" type="button">
+        <span class="nav-ico">📊</span>
+        <span class="nav-lbl">Board Pack</span>
+      </button>
       <button class="nav-btn" data-tab="logs" type="button">
         <span class="nav-ico">📜</span>
         <span class="nav-lbl">Activity &amp; Logs</span>
@@ -873,6 +880,37 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
 
       <!-- PANE 4: ACTIVITY & PERSISTENT LOGS -->
 
+
+      <!-- PANE: BOARD AUDIT COMMITTEE / NBE PACK -->
+      <section id="pane-boardpack" class="hidden">
+        <div class="card card-accent">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <div class="card-title" style="margin:0;">📊 Board Audit Committee &amp; NBE Pack</div>
+            <button id="btnRefreshPack" class="sm ghost" type="button">Refresh</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            Every figure is computed from the audit register — no model writes a number. Locking a period
+            freezes the snapshot and its SHA-256 in the immutable trail; re-opening needs the Director or
+            the CIAO and a written reason.
+          </div>
+          <div class="reg-toolbar">
+            <input id="packPeriod" type="text" placeholder="Period (e.g. 2026-Q4)" />
+            <button id="btnPackPreview" class="sm ghost" type="button">🔍 Preview</button>
+            <button id="btnPackDocx" class="sm gold" type="button">⬇ Download .docx</button>
+            <button id="btnPackLock" class="sm emerald" type="button">🔒 Lock period</button>
+            <button id="btnPackUnlock" class="sm del" type="button">🔓 Re-open</button>
+          </div>
+          <div id="packStatus" class="status-toast hidden"></div>
+          <div id="packBanner" class="scope-banner hidden"></div>
+          <div id="packKpis" class="kpi-grid"></div>
+          <div id="packBody" class="muted">Choose a period and preview the pack.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🗄️ Reporting Periods</div>
+          <div id="periodArea" class="muted">Loading periods…</div>
+        </div>
+      </section>
       <!-- PANE: BRANCH DIRECTORY, ENGAGEMENTS & PORTFOLIO DASHBOARD -->
       <section id="pane-branches" class="hidden">
         <div class="card card-accent">
@@ -933,6 +971,29 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
             <input id="fndSearch" type="text" placeholder="Search title / condition / ID" />
           </div>
           <div id="findingArea" class="muted">Loading findings…</div>
+        </div>
+
+        <div class="card" id="evidenceCard">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <div class="card-title" style="margin:0;">📎 Evidence &amp; Chain of Custody</div>
+            <span id="evidenceTarget" class="chip info">No finding selected</span>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">
+            Evidence objects are encrypted before they leave the server, stored content-addressed by
+            SHA-256, verified by a second officer, and sealed forever when the finding is locked.
+            Select a finding with 📎 in the register above.
+          </div>
+          <div class="reg-toolbar">
+            <input id="evidenceFile" type="file" style="flex:1 1 200px;" />
+            <select id="evidenceRetention">
+              <option value="AUDIT_EVIDENCE_7Y">Retention — 7 years (NBE)</option>
+              <option value="AUDIT_EVIDENCE_10Y">Retention — 10 years</option>
+              <option value="WORKING_PAPER_5Y">Working paper — 5 years</option>
+              <option value="TRANSIENT_90D">Transient — 90 days</option>
+            </select>
+            <button id="btnUploadEvidence" class="gold" type="button">⬆ Upload</button>
+          </div>
+          <div id="evidenceArea" class="muted">No evidence loaded.</div>
         </div>
       </section>
 
@@ -1207,6 +1268,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     analyzer: "🔍 Audit Finding Analyzer",
     branches: "🏦 Branch Register & Engagements",
     review: "🗂️ Review, Approval & Lock Queue",
+    boardpack: "📊 Board Audit Committee & NBE Pack",
     followup: "⏰ Follow-Up & Management Action Plan",
     annex: "📑 Extracted Annex Schedules",
     batch: "📦 Multi-Finding Batch Tracker",
@@ -1240,7 +1302,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
       name = "analyzer";
     }
     document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-    ["analyzer", "annex", "batch", "branches", "review", "followup", "logs", "library", "users"].forEach(p => {
+    ["analyzer", "annex", "batch", "branches", "review", "followup", "boardpack", "logs", "library", "users"].forEach(p => {
       const el = $(`pane-${p}`);
       if (p === "library" || p === "users") {
         el.classList.toggle("hidden", p !== name || !session.is_admin);
@@ -1258,6 +1320,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     if (name === "branches") loadRegister();
     if (name === "review") loadReviewQueue();
     if (name === "followup") loadTickets();
+    if (name === "boardpack") loadBoardPack();
   }
   document.querySelectorAll(".nav-btn").forEach(btn => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -2746,6 +2809,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
         <td>${money(f.exposure_etb)}</td>
         <td><div class="reg-actions">
           <button class="sm ghost fnd-view" data-id="${escapeHtml(f.finding_id)}" type="button">👁 Trail</button>
+          <button class="sm ghost fnd-ev" data-id="${escapeHtml(f.finding_id)}" data-branch="${escapeHtml(f.branch_code)}" type="button">📎</button>
           ${acts.map(([a, lbl]) => `<button class="sm ghost fnd-act" data-id="${escapeHtml(f.finding_id)}" data-act="${a}" type="button">${lbl}</button>`).join("")}
         </div></td>
       </tr>`;
@@ -2757,6 +2821,9 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     });
     $("findingArea").querySelectorAll(".fnd-view").forEach(btn => {
       btn.addEventListener("click", () => showLineage(btn.dataset.id));
+    });
+    $("findingArea").querySelectorAll(".fnd-ev").forEach(btn => {
+      btn.addEventListener("click", () => openEvidence(btn.dataset.id, btn.dataset.branch));
     });
   }
 
@@ -2972,6 +3039,273 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   $("fndSeverity").addEventListener("change", renderFindingRegister);
   $("fndSearch").addEventListener("input", renderFindingRegister);
   $("tktFilter").addEventListener("change", loadTickets);
+
+
+  // ======================================================================
+  // EVIDENCE CUSTODY + BOARD / NBE PACK
+  // ======================================================================
+  let evidenceTarget = null;
+
+  function defaultPeriod() {
+    const now = new Date();
+    return `${now.getFullYear()}-Q${Math.floor(now.getMonth() / 3) + 1}`;
+  }
+
+  async function openEvidence(findingId, branchCode) {
+    evidenceTarget = { findingId, branchCode };
+    $("evidenceTarget").textContent = `${findingId} · ${branchCode}`;
+    await loadEvidence();
+    $("evidenceCard").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function loadEvidence() {
+    if (!evidenceTarget) {
+      $("evidenceArea").textContent = "Select a finding with 📎 in the register above.";
+      return;
+    }
+    try {
+      const data = await regApi(`/api/evidence?entity_type=finding&entity_id=${encodeURIComponent(evidenceTarget.findingId)}`);
+      const items = data.evidence || [];
+      if (!items.length) {
+        $("evidenceArea").textContent = "No evidence attached to this finding yet.";
+        return;
+      }
+      let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+        <th>ID</th><th>File</th><th>SHA-256</th><th>Retention</th><th>State</th><th>Actions</th>
+        </tr></thead><tbody>`;
+      for (const e of items) {
+        html += `<tr>
+          <td><code>${escapeHtml(e.evidence_id)}</code></td>
+          <td>${escapeHtml(e.filename)}<div class="reg-note">${(e.size_bytes / 1024).toFixed(1)} KB · ${escapeHtml(e.content_type || "")}</div></td>
+          <td><code title="${escapeHtml(e.sha256)}">${escapeHtml(String(e.sha256).slice(0, 16))}…</code></td>
+          <td>${escapeHtml(String(e.retention_class || "").replace("AUDIT_EVIDENCE_", ""))}</td>
+          <td>${statePill(e.status)}</td>
+          <td><div class="reg-actions">
+            <button class="sm ghost ev-dl" data-id="${escapeHtml(e.evidence_id)}" data-name="${escapeHtml(e.filename)}" type="button">⬇</button>
+            ${!e.sealed && e.uploaded_by !== Number(session.user_id) && can("verify_remediation")
+              ? `<button class="sm emerald ev-verify" data-id="${escapeHtml(e.evidence_id)}" type="button">✅ Verify</button>` : ""}
+            <button class="sm ghost ev-trail" data-id="${escapeHtml(e.evidence_id)}" type="button">🧾 Custody</button>
+          </div></td>
+        </tr>`;
+      }
+      html += `</tbody></table></div>`;
+      $("evidenceArea").innerHTML = html;
+      $("evidenceArea").querySelectorAll(".ev-dl").forEach(b => b.addEventListener("click", () => downloadEvidence(b.dataset.id, b.dataset.name)));
+      $("evidenceArea").querySelectorAll(".ev-verify").forEach(b => b.addEventListener("click", () => verifyEvidence(b.dataset.id)));
+      $("evidenceArea").querySelectorAll(".ev-trail").forEach(b => b.addEventListener("click", () => showCustody(b.dataset.id)));
+    } catch (e) {
+      $("evidenceArea").textContent = `⚠️ ${e.message}`;
+    }
+  }
+
+  async function uploadEvidence() {
+    if (!evidenceTarget) { alert("Open a finding first (📎 in the register)."); return; }
+    const input = $("evidenceFile");
+    const file = input.files && input.files[0];
+    if (!file) { alert("Choose a file to upload."); return; }
+    if (file.size > 6 * 1024 * 1024) { alert("The limit is 6 MB per evidence object."); return; }
+    const buffer = await file.arrayBuffer();
+    let binary = "";
+    const bytes = new Uint8Array(buffer);
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    try {
+      const data = await regApi("/api/evidence", "POST", {
+        action: "upload",
+        entity_type: "finding",
+        entity_id: evidenceTarget.findingId,
+        filename: file.name,
+        content_type: file.type || "application/octet-stream",
+        data_base64: btoa(binary),
+        retention_class: $("evidenceRetention").value,
+      });
+      input.value = "";
+      alert(`Stored ${data.evidence.evidence_id}\nSHA-256: ${data.evidence.sha256}`);
+      await loadEvidence();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function downloadEvidence(id, filename) {
+    try {
+      const resp = await fetch(`/api/evidence?id=${encodeURIComponent(id)}&download=1`, { headers: authHeaders() });
+      if (!resp.ok) {
+        let msg = `Download failed (${resp.status})`;
+        try { const d = await resp.json(); msg = d.error || msg; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = filename || "evidence.bin";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) { alert(e.message); }
+  }
+
+  async function verifyEvidence(id) {
+    const note = prompt("Verification note (what you compared it against):", "Compared against the branch register") || "";
+    try {
+      await regApi("/api/evidence", "POST", { action: "verify", evidence_id: id, note });
+      await loadEvidence();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function showCustody(id) {
+    try {
+      const data = await regApi(`/api/evidence?id=${encodeURIComponent(id)}`);
+      const e = data.evidence;
+      const lines = (e.custody || []).map(c => `${c.ts} · ${c.action} · ${c.username} · ${c.detail}${c.note ? " — " + c.note : ""}`);
+      alert(`${e.evidence_id} · ${e.filename}\nSHA-256: ${e.sha256}\nRetention: ${e.retention_label} (until ${e.retention_until})\n\nCUSTODY\n${lines.join("\n")}`);
+    } catch (err) { alert(err.message); }
+  }
+
+  // -------- board pack --------------------------------------------------
+  async function loadBoardPack() {
+    if (!session.authenticated) return;
+    const period = ($("packPeriod").value || "").trim() || defaultPeriod();
+    $("packPeriod").value = period;
+    try {
+      const [data, periods] = await Promise.all([
+        regApi(`/api/board-pack?period=${encodeURIComponent(period)}`),
+        regApi("/api/board-pack?periods=1"),
+      ]);
+      renderPack(data.pack);
+      renderPeriods(periods.periods || []);
+    } catch (e) {
+      $("packBody").textContent = `⚠️ ${e.message}`;
+    }
+  }
+
+  function renderPack(pack) {
+    const cur = pack.current || {};
+    const kpi = (v, l) => `<div class="kpi"><div class="kpi-v">${v}</div><div class="kpi-l">${escapeHtml(l)}</div></div>`;
+    $("packKpis").innerHTML = [
+      kpi(cur.findings_total || 0, "Findings in period"),
+      kpi(cur.open_findings || 0, "Still open"),
+      kpi(money(cur.exposure_etb), "Exposure"),
+      kpi((pack.systemic_clusters || []).length, "Systemic patterns"),
+      kpi((pack.follow_up || {}).overdue || 0, "Overdue MAPs"),
+      kpi(cur.branches_audited || 0, "Branches with findings"),
+    ].join("");
+    const banner = $("packBanner");
+    if (pack.locked) {
+      banner.classList.remove("hidden");
+      banner.textContent = `🔒 Period ${pack.period} is LOCKED by ${pack.locked_by || "—"} on ${pack.locked_at || ""}. This is the frozen snapshot (hash ${String(pack.pack_hash || "").slice(0, 16)}…).`;
+    } else {
+      banner.classList.add("hidden");
+    }
+    const prev = pack.previous || {};
+    const areaRows = Object.entries(cur.by_area || {}).map(([a, n]) => `<tr><td>${escapeHtml(a)}</td><td>${n}</td></tr>`).join("");
+    const clusterRows = (pack.systemic_clusters || []).map(c =>
+      `<tr><td>${escapeHtml(c.title || "")}</td><td>${escapeHtml(c.area || "")}</td><td>${escapeHtml(String(c.severity || ""))}</td><td>${c.branch_count}</td></tr>`
+    ).join("");
+    const overdueRows = ((pack.follow_up || {}).overdue_items || []).map(t =>
+      `<tr><td><code>${escapeHtml(t.ticket_id)}</code></td><td>${escapeHtml(t.branch_code)}</td><td>${escapeHtml(String(t.title || "").slice(0, 50))}</td><td>${escapeHtml(t.owner || "—")}</td><td>${escapeHtml(t.target_date || "—")}</td></tr>`
+    ).join("");
+    $("packBody").innerHTML = `
+      <div class="sec-block">
+        <div class="sec-title">Executive summary — ${escapeHtml(pack.period_label || "")}</div>
+        <div class="sec-body">${cur.findings_total || 0} finding(s) across ${cur.branches_audited || 0} branch(es);
+        ETB ${Number(cur.exposure_etb || 0).toLocaleString()} quantified exposure;
+        ${cur.open_findings || 0} still open.
+        Prior period (${escapeHtml(prev.period || "—")}): ${prev.findings_total || 0} finding(s),
+        ETB ${Number(prev.exposure_etb || 0).toLocaleString()}.
+        ${cur.nbe_related || 0} finding(s) cite NBE directives or approved procedures.</div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Findings by audit area</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Audit area</th><th>Findings</th></tr></thead><tbody>
+        ${areaRows || `<tr><td colspan="2">No findings in this period.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Systemic control patterns (≥3 branches)</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Pattern</th><th>Area</th><th>Severity</th><th>Branches</th></tr></thead><tbody>
+        ${clusterRows || `<tr><td colspan="4">No cross-branch pattern in this period.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="sec-block">
+        <div class="sec-title">Overdue management action plans</div>
+        <div class="table-scroll"><table class="reg-tbl"><thead><tr><th>Ticket</th><th>Branch</th><th>Finding</th><th>Owner</th><th>Target</th></tr></thead><tbody>
+        ${overdueRows || `<tr><td colspan="5">No overdue follow-up items.</td></tr>`}</tbody></table></div>
+      </div>
+      <div class="reg-note">Pack reference (SHA-256): <code>${escapeHtml(String(pack.pack_hash || ""))}</code></div>`;
+  }
+
+  function renderPeriods(periods) {
+    if (!periods.length) {
+      $("periodArea").textContent = "No period has been locked yet.";
+      return;
+    }
+    let html = `<div class="table-scroll"><table class="reg-tbl"><thead><tr>
+      <th>Period</th><th>Status</th><th>Locked by</th><th>Locked at</th><th>Pack hash</th><th></th>
+      </tr></thead><tbody>`;
+    for (const p of periods) {
+      html += `<tr>
+        <td><b>${escapeHtml(p.period)}</b></td>
+        <td>${statePill(p.status === "locked" ? "Locked" : "Open")}</td>
+        <td>${escapeHtml(p.locked_by_username || "—")}</td>
+        <td>${escapeHtml(p.locked_at || "—")}</td>
+        <td><code title="${escapeHtml(p.pack_hash || "")}">${escapeHtml(String(p.pack_hash || "").slice(0, 14))}…</code></td>
+        <td><button class="sm ghost pv-open" type="button" data-period="${escapeHtml(p.period)}">Open</button></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+    $("periodArea").innerHTML = html;
+    $("periodArea").querySelectorAll(".pv-open").forEach(b => b.addEventListener("click", () => {
+      $("packPeriod").value = b.dataset.period;
+      loadBoardPack();
+    }));
+  }
+
+  async function downloadPack() {
+    const period = ($("packPeriod").value || "").trim() || defaultPeriod();
+    try {
+      const resp = await fetch(`/api/board-pack?period=${encodeURIComponent(period)}&format=docx`, { headers: authHeaders() });
+      if (!resp.ok) {
+        let msg = `Pack generation failed (${resp.status})`;
+        try { const d = await resp.json(); msg = d.error || msg; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Board_Audit_Committee_Report_${period}.docx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      regStatus("packStatus", `✅ Pack for ${period} downloaded.${resp.headers.get("X-Pack-SHA256") ? " Hash " + resp.headers.get("X-Pack-SHA256").slice(0, 16) + "…" : ""}`);
+    } catch (e) { regStatus("packStatus", `❌ ${e.message}`, false); }
+  }
+
+  async function lockPeriod() {
+    const period = ($("packPeriod").value || "").trim() || defaultPeriod();
+    const note = prompt(`Basis of preparation for locking ${period} (recorded permanently):`, "Presented to the Board Audit Committee");
+    if (!note || !note.trim()) return;
+    try {
+      const data = await regApi("/api/board-pack", "POST", { action: "lock", period, note });
+      regStatus("packStatus", `🔒 ${data.period.period} locked — hash ${String(data.period.pack_hash).slice(0, 16)}…`);
+      await loadBoardPack();
+    } catch (e) { regStatus("packStatus", `❌ ${e.message}`, false); }
+  }
+
+  async function unlockPeriod() {
+    const period = ($("packPeriod").value || "").trim() || defaultPeriod();
+    const reason = prompt(`Reason for re-opening ${period} (Director/CIAO only, recorded permanently):`, "");
+    if (!reason || !reason.trim()) return;
+    try {
+      await regApi("/api/board-pack", "POST", { action: "unlock", period, reason });
+      regStatus("packStatus", `🔓 ${period} re-opened. The unlock is recorded in the audit trail.`);
+      await loadBoardPack();
+    } catch (e) { regStatus("packStatus", `❌ ${e.message}`, false); }
+  }
+
+  $("btnUploadEvidence").addEventListener("click", uploadEvidence);
+  $("btnPackPreview").addEventListener("click", loadBoardPack);
+  $("btnRefreshPack").addEventListener("click", loadBoardPack);
+  $("btnPackDocx").addEventListener("click", downloadPack);
+  $("btnPackLock").addEventListener("click", lockPeriod);
+  $("btnPackUnlock").addEventListener("click", unlockPeriod);
 
 
   initAuth();

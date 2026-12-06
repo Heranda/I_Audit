@@ -18,6 +18,7 @@ Layers
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -25,6 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from .audit_records import RecordStore
+from .evidence_store import EvidenceStore, EvidenceStoreError
 from .org_directory import (
     BRANCH_SEED,
     DISTRICT_SEED,
@@ -179,6 +181,8 @@ class AuditRepository:
         "findings",
         "versions",
         "tickets",
+        "evidence",
+        "periods",
         "anchors",
         "meta",
     )
@@ -194,6 +198,12 @@ class AuditRepository:
         self.store = record_store or RecordStore(vector_store, encryptor=encryptor, logger=self.logger)
         self.vs = self.store.vs
         self.encryptor = self.store.encryptor
+        self.evidence = EvidenceStore(
+            self.vs,
+            encryptor=self.encryptor,
+            bucket=str(getattr(vector_store, "evidence_bucket", "") or "audit-evidence"),
+            logger=self.logger,
+        )
 
     # ------------------------------------------------------------------ #
     # Logging
@@ -665,6 +675,7 @@ class AuditRepository:
         if action == "lock":
             record["locked_at"] = utc_now()
             record["locked_by"] = actor.user_id
+            self.seal_evidence(actor, "engagement", engagement_id, reason="Branch report locked — evidence set frozen")
             branch_code = str(record.get("branch_code"))
             branch = self.store.get("branches", branch_code) or {}
             branch["last_audited"] = datetime.now(timezone.utc).date().isoformat()
@@ -887,6 +898,7 @@ class AuditRepository:
         elif action == "lock":
             record["locked_at"] = stamp
             record["locked_by"] = actor.user_id
+            self.seal_evidence(actor, "finding", finding_id, reason="Finding locked — evidence set frozen")
         elif action == "reopen":
             record["reopened_at"] = stamp
             record["reopened_by"] = actor.user_id
@@ -968,6 +980,233 @@ class AuditRepository:
             else ""
         )
         return queue
+
+
+    # ------------------------------------------------------------------ #
+    # Evidence custody (immutable, encrypted, hash-verified)
+    # ------------------------------------------------------------------ #
+    RETENTION_CLASSES: dict[str, tuple[str, int]] = {
+        "AUDIT_EVIDENCE_7Y": ("Audit evidence — 7 years (NBE inspection)", 7),
+        "AUDIT_EVIDENCE_10Y": ("Audit evidence — 10 years", 10),
+        "WORKING_PAPER_5Y": ("Working paper — 5 years", 5),
+        "TRANSIENT_90D": ("Transient working file — 90 days", 1),
+    }
+
+    def _entity_for_evidence(self, actor: Actor, entity_type: str, entity_id: str) -> dict[str, Any]:
+        """Resolve and scope-check the record that evidence is being attached to."""
+        kind = str(entity_type or "finding").strip().lower()
+        if kind == "finding":
+            record = self.store.get("findings", entity_id)
+        elif kind == "engagement":
+            record = self.store.get("engagements", entity_id)
+        elif kind == "ticket":
+            record = self.store.get("tickets", entity_id)
+        else:
+            raise AuditError(f"Unsupported evidence target '{entity_type}'.")
+        if not record:
+            raise AuditNotFound(f"{kind.title()} {entity_id} not found.")
+        branch = str(record.get("branch_code") or "")
+        if not self.can_access_branch(actor, branch):
+            self._deny(actor, "evidence.access", f"{kind}:{entity_id}")
+            raise AuditAccessError(f"Your scope does not include {branch}.")
+        return record
+
+    def attach_evidence(
+        self,
+        actor: Actor,
+        entity_type: str,
+        entity_id: str,
+        data: bytes,
+        filename: str = "evidence.bin",
+        content_type: str = "application/octet-stream",
+        purpose: str = "Working paper support",
+        retention_class: str = "AUDIT_EVIDENCE_7Y",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Store one evidence object and append it to the chain of custody."""
+        self._require(actor, "create_findings", "evidence.upload")
+        record = self._entity_for_evidence(actor, entity_type, entity_id)
+        kind = str(entity_type or "finding").strip().lower()
+
+        if kind == "finding" and str(record.get("status")) == "locked":
+            raise AuditError(
+                "This finding is locked; its evidence set is sealed. Upload evidence to the follow-up "
+                "ticket or re-open the finding with Director authority.",
+                code="workflow_blocked",
+                status=409,
+            )
+        if kind == "ticket" and str(record.get("state")) == "Closed":
+            raise AuditError("This ticket is closed and immutable.", code="workflow_blocked", status=409)
+
+        rc = str(retention_class or "AUDIT_EVIDENCE_7Y").strip().upper()
+        if rc not in self.RETENTION_CLASSES:
+            raise AuditError(
+                f"Unknown retention class '{retention_class}'. Allowed: {', '.join(sorted(self.RETENTION_CLASSES))}."
+            )
+        label, years = self.RETENTION_CLASSES[rc]
+
+        try:
+            stored = self.evidence.put(data, filename=filename)
+        except EvidenceStoreError as exc:
+            raise AuditError(str(exc), code="storage_error", status=503) from exc
+
+        evidence_id = self._next_id("EVD", "evidence")
+        safe_name = str(filename or "evidence.bin").replace(chr(92), "/").split("/")[-1][:120]
+        retention_until = (datetime.now(timezone.utc) + timedelta(days=365 * years)).date().isoformat()
+        entry = {
+            "evidence_id": evidence_id,
+            "entity_type": kind,
+            "entity_id": entity_id,
+            "branch_code": record.get("branch_code"),
+            "district_code": record.get("district_code"),
+            "finding_id": entity_id if kind == "finding" else record.get("finding_id", ""),
+            "filename": safe_name,
+            "content_type": str(content_type or "application/octet-stream")[:120],
+            "size_bytes": stored["size"],
+            "sha256": stored["sha256"],
+            "storage_backend": stored["backend"],
+            "storage_bucket": stored["bucket"],
+            "storage_path": stored["path"],
+            "encrypted": bool(stored["encrypted"]),
+            "purpose": str(purpose or "Working paper support")[:160],
+            "retention_class": rc,
+            "retention_label": label,
+            "retention_until": retention_until,
+            "status": "Active",
+            "sealed": False,
+            "uploaded_by": int(actor.user_id),
+            "uploaded_by_username": actor.username,
+            "uploaded_by_role": actor.role,
+            "uploaded_at": utc_now(),
+            "verified_by": 0,
+            "verified_at": "",
+            "custody": [
+                {
+                    "ts": utc_now(),
+                    "action": "UPLOADED",
+                    "by": int(actor.user_id),
+                    "username": actor.username,
+                    "detail": f"{safe_name} · {stored['size']} bytes · sha256 {stored['sha256'][:16]}…",
+                    "note": str(note or "")[:500],
+                }
+            ],
+        }
+        self.store.put("evidence", evidence_id, entry)
+        self._append_version(actor, "evidence", evidence_id, "upload", entry)
+        if kind == "finding":
+            self._append_version(
+                actor,
+                "finding",
+                entity_id,
+                "evidence_attached",
+                {**record, "evidence_id": evidence_id, "evidence_sha256": stored["sha256"]},
+                note=f"{safe_name} ({stored['size']} bytes)",
+            )
+        self._log(actor, "EVIDENCE_UPLOAD", evidence_id, f"{safe_name} → {kind}:{entity_id}")
+        return entry
+
+    def list_evidence(self, actor: Actor, entity_type: str = "", entity_id: str = "") -> list[dict[str, Any]]:
+        if entity_id:
+            self._entity_for_evidence(actor, entity_type, entity_id)
+        items = self.store.list("evidence")
+        allowed = self._branch_filter(actor)
+        if allowed is not None:
+            items = [e for e in items if e.get("branch_code") in allowed]
+        if entity_id:
+            items = [e for e in items if e.get("entity_id") == entity_id and e.get("entity_type") == entity_type]
+        return sorted(items, key=lambda e: str(e.get("uploaded_at")), reverse=True)
+
+    def get_evidence(self, actor: Actor, evidence_id: str) -> dict[str, Any]:
+        record = self.store.get("evidence", evidence_id)
+        if not record:
+            raise AuditNotFound(f"Evidence {evidence_id} not found.")
+        if not self.can_access_branch(actor, str(record.get("branch_code"))):
+            self._deny(actor, "evidence.read", evidence_id)
+            raise AuditAccessError(f"Your scope does not include {record.get('branch_code')}.")
+        record["versions"] = self.list_versions("evidence", evidence_id)
+        return record
+
+    def read_evidence(self, actor: Actor, evidence_id: str) -> tuple[bytes, dict[str, Any]]:
+        """Fetch the object, re-verify its SHA-256, and record the access."""
+        record = self.get_evidence(actor, evidence_id)
+        try:
+            blob = self.evidence.get(str(record.get("storage_path")), expected_sha=str(record.get("sha256")))
+        except EvidenceStoreError as exc:
+            self._log(actor, "EVIDENCE_INTEGRITY_FAIL", evidence_id, str(exc)[:200], status="CRITICAL")
+            raise AuditError(str(exc), code="integrity_failure", status=409) from exc
+
+        record.setdefault("custody", []).append(
+            {
+                "ts": utc_now(),
+                "action": "VIEWED",
+                "by": int(actor.user_id),
+                "username": actor.username,
+                "detail": f"sha256 re-verified {record.get('sha256', '')[:16]}…",
+                "note": "",
+            }
+        )
+        self.store.put("evidence", evidence_id, record)
+        self._log(actor, "EVIDENCE_VIEW", evidence_id, str(record.get("filename")))
+        return blob, record
+
+    def verify_evidence(self, actor: Actor, evidence_id: str, note: str = "") -> dict[str, Any]:
+        """Second-person verification of an evidence object (chain of custody)."""
+        record = self.get_evidence(actor, evidence_id)
+        self._require(actor, "verify_remediation", "evidence.verify")
+        if int(record.get("uploaded_by") or 0) == actor.user_id:
+            raise AuditError(
+                "Segregation of duties: you cannot verify evidence you uploaded.",
+                code="workflow_blocked",
+                status=409,
+            )
+        if record.get("sealed"):
+            raise AuditError("Evidence is sealed and its custody record is closed.", code="workflow_blocked", status=409)
+        record["status"] = "Verified"
+        record["verified_by"] = int(actor.user_id)
+        record["verified_by_username"] = actor.username
+        record["verified_at"] = utc_now()
+        record.setdefault("custody", []).append(
+            {
+                "ts": utc_now(),
+                "action": "VERIFIED",
+                "by": int(actor.user_id),
+                "username": actor.username,
+                "detail": f"SHA-256 {record.get('sha256', '')[:16]}… independently confirmed",
+                "note": str(note or "")[:500],
+            }
+        )
+        self.store.put("evidence", evidence_id, record)
+        self._append_version(actor, "evidence", evidence_id, "verify", record, note=note)
+        self._log(actor, "EVIDENCE_VERIFY", evidence_id, f"by {actor.username}")
+        return record
+
+    def seal_evidence(self, actor: Actor, entity_type: str, entity_id: str, reason: str = "") -> int:
+        """Freeze the evidence set of a locked finding/engagement."""
+        sealed = 0
+        for item in self.store.list("evidence"):
+            if item.get("entity_id") != entity_id or item.get("entity_type") != entity_type:
+                continue
+            if item.get("sealed"):
+                continue
+            item["sealed"] = True
+            item["status"] = "Sealed"
+            item["sealed_at"] = utc_now()
+            item["sealed_by"] = int(actor.user_id)
+            item.setdefault("custody", []).append(
+                {
+                    "ts": utc_now(),
+                    "action": "SEALED",
+                    "by": int(actor.user_id),
+                    "username": actor.username,
+                    "detail": str(reason or "Record locked — evidence set frozen")[:200],
+                    "note": "",
+                }
+            )
+            self.store.put("evidence", str(item.get("evidence_id")), item)
+            sealed += 1
+        if sealed:
+            self._log(actor, "EVIDENCE_SEAL", f"{entity_type}:{entity_id}", f"{sealed} object(s) sealed")
+        return sealed
 
     # ------------------------------------------------------------------ #
     # Follow-up / Management Action Plan register (IIA 2500)
@@ -1288,6 +1527,161 @@ class AuditRepository:
                 "returned_to_me": len(queue["returned_to_me"]),
             },
         }
+
+
+    # ------------------------------------------------------------------ #
+    # Board / NBE reporting pack with period locking
+    # ------------------------------------------------------------------ #
+    PERIOD_LOCK_ROLES: frozenset[str] = frozenset(
+        {"audit_director", "chief_audit_officer", "admin"}
+    )
+
+    def board_pack(self, actor: Actor, period: str = "") -> dict[str, Any]:
+        """Build (or return the locked snapshot of) the Board/NBE pack payload."""
+        from .board_reports import build_pack_data, normalize_period, pack_hash
+
+        try:
+            key = normalize_period(period)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from exc
+
+        stored = self.store.get("periods", key) or {}
+        if str(stored.get("status")) == "locked" and stored.get("snapshot"):
+            snapshot = dict(stored["snapshot"])
+            snapshot["locked"] = True
+            snapshot["locked_at"] = stored.get("locked_at", "")
+            snapshot["locked_by"] = stored.get("locked_by_username", "")
+            snapshot["pack_hash"] = stored.get("pack_hash", "")
+            snapshot["docx_sha256"] = stored.get("docx_sha256", "")
+            snapshot["note"] = stored.get("note", "")
+            snapshot["from_snapshot"] = True
+            self._log(actor, "BOARD_PACK_VIEW", key, "locked snapshot")
+            return snapshot
+
+        scope = scope_of(actor)
+        branches = self.list_branches(actor, include_stats=False)
+        findings = self.list_findings(actor)
+        tickets = self.list_tickets(actor)
+        engagements = self.list_engagements(actor)
+        data = build_pack_data(
+            actor_label=f"{actor.username} ({actor.role_label or actor.role})",
+            period_key=key,
+            findings=findings,
+            branches=branches,
+            tickets=tickets,
+            engagements=engagements,
+            decision_owner="",
+        )
+        data["pack_hash"] = pack_hash(data)
+        data["locked"] = False
+        data["scope"] = {**scope, "label": scope_label(scope)}
+        data["from_snapshot"] = False
+        self._log(actor, "BOARD_PACK_BUILD", key, f"{data['current']['findings_total']} findings")
+        return data
+
+    def render_board_pack(self, actor: Actor, period: str = "") -> tuple[bytes, dict[str, Any]]:
+        """Render the pack payload as .docx bytes and return it with its data."""
+        from .board_reports import render_board_pack_docx
+
+        data = self.board_pack(actor, period)
+        docx_bytes = render_board_pack_docx(data)
+        data["docx_sha256"] = hashlib.sha256(docx_bytes).hexdigest()
+        return docx_bytes, data
+
+    def lock_period(self, actor: Actor, period: str, note: str = "", docx_sha256: str = "") -> dict[str, Any]:
+        """Freeze a period: the pack snapshot and its hash become immutable."""
+        from .board_reports import normalize_period, pack_hash
+
+        self._require(actor, "lock_reports", "period.lock")
+        if not (actor.is_admin or actor.role in self.PERIOD_LOCK_ROLES):
+            self._deny(actor, "period.lock", period)
+            raise AuditAccessError(
+                "Only the Internal Audit Director, the Chief Internal Audit Officer or a System Admin "
+                "may lock a reporting period."
+            )
+        if not str(note or "").strip():
+            raise AuditError("Locking a reporting period requires a written note (basis of preparation).")
+        try:
+            key = normalize_period(period)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from exc
+
+        existing = self.store.get("periods", key) or {}
+        if str(existing.get("status")) == "locked":
+            raise AuditError(
+                f"Period {key} is already locked by {existing.get('locked_by_username')} at "
+                f"{existing.get('locked_at')}.",
+                code="duplicate",
+                status=409,
+            )
+
+        data = self.board_pack(actor, key)
+        if data.get("locked"):
+            raise AuditError(f"Period {key} is already locked.", code="duplicate", status=409)
+        snapshot = {k: v for k, v in data.items() if k not in {"scope", "from_snapshot"}}
+        record = {
+            "period": key,
+            "period_label": snapshot.get("period_label", ""),
+            "status": "locked",
+            "pack_hash": snapshot.get("pack_hash") or pack_hash(snapshot),
+            "docx_sha256": str(docx_sha256 or "")[:64],
+            "snapshot": snapshot,
+            "locked_by": int(actor.user_id),
+            "locked_by_username": actor.username,
+            "locked_by_role": actor.role,
+            "locked_at": utc_now(),
+            "note": str(note)[:1000],
+            "unlock_history": existing.get("unlock_history") or [],
+        }
+        self.store.put("periods", key, record)
+        self._append_version(actor, "period", key, "lock", record, note=note)
+        self._log(actor, "PERIOD_LOCK", key, f"hash {record['pack_hash'][:16]}…")
+        return {k: v for k, v in record.items() if k != "snapshot"}
+
+    def unlock_period(self, actor: Actor, period: str, reason: str) -> dict[str, Any]:
+        """Re-open a locked period (Director/CIAO only, reason mandatory)."""
+        from .board_reports import normalize_period
+
+        self._require(actor, "reopen_reports", "period.unlock")
+        if not (actor.is_admin or actor.role in self.PERIOD_LOCK_ROLES):
+            self._deny(actor, "period.unlock", period)
+            raise AuditAccessError(
+                "Only the Internal Audit Director, the Chief Internal Audit Officer or a System Admin "
+                "may re-open a locked reporting period."
+            )
+        if not str(reason or "").strip():
+            raise AuditError("Re-opening a locked period requires a written reason.")
+        try:
+            key = normalize_period(period)
+        except ValueError as exc:
+            raise AuditError(str(exc)) from exc
+        record = self.store.get("periods", key) or {}
+        if not record or str(record.get("status")) != "locked":
+            raise AuditError(f"Period {key} is not locked.")
+        record.setdefault("unlock_history", []).append(
+            {
+                "ts": utc_now(),
+                "by": int(actor.user_id),
+                "username": actor.username,
+                "reason": str(reason)[:1000],
+                "pack_hash": record.get("pack_hash"),
+            }
+        )
+        record["status"] = "open"
+        record["unlocked_at"] = utc_now()
+        record["unlocked_by"] = int(actor.user_id)
+        record["unlocked_by_username"] = actor.username
+        record["unlock_reason"] = str(reason)[:1000]
+        self.store.put("periods", key, record)
+        self._append_version(actor, "period", key, "unlock", record, reason=reason)
+        self._log(actor, "PERIOD_UNLOCK", key, str(reason)[:120])
+        return {k: v for k, v in record.items() if k != "snapshot"}
+
+    def list_periods(self, actor: Actor) -> list[dict[str, Any]]:
+        items = []
+        for record in self.store.list("periods"):
+            items.append({k: v for k, v in record.items() if k not in {"snapshot", "unlock_history"}})
+        return sorted(items, key=lambda r: str(r.get("period")), reverse=True)
 
     # ------------------------------------------------------------------ #
     # Demo data (explicitly requested only)

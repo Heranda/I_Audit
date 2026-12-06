@@ -27,8 +27,11 @@ data, not code.
 | Access scope | free-text "unit" | **row-level**: districts/branches per user, fail-closed |
 | PII to the LLM provider | raw | **deterministic redaction** with reversible vault, re-hydrated locally |
 | Roles | 16 | **22** (adds Audit Manager, QA Reviewer, Branch Manager, District Business Director, CEO/Top Management, Board Audit Committee) |
+| Evidence files | references only | **immutable encrypted object store** (Supabase Storage) with SHA-256, custody log, second-person verification, sealed on lock |
+| Board / NBE reporting | none | **Board Audit Committee pack (.docx)** with heatmap, systemic patterns, ageing, NBE summary — and **period locking** |
 
-Test coverage: `tests/test_enterprise_governance.py` (19 tests) — scope isolation,
+Test coverage: `tests/test_enterprise_governance.py` (19 tests) and
+`tests/test_evidence_and_board_pack.py` (8 tests) — scope isolation,
 maker-checker, lock immutability, tamper detection, SoD on remediation, durability
 across restarts, HTTP API authorisation, and the redaction round-trip.
 
@@ -170,6 +173,50 @@ Improvement ≥ 55 / Unsatisfactory ≥ 35 / Critical. Same evidence ⇒ same ra
 
 ---
 
+## 8a. Evidence objects and chain of custody
+
+`src/evidence_store.py` + `AuditRepository.attach_evidence()`.
+
+| Property | Implementation |
+|---|---|
+| Encryption | the file is Fernet-encrypted **in the process**; the object that reaches Supabase Storage (or the `evidence_blobs` table) is ciphertext |
+| Integrity | SHA-256 computed on upload, stored in the register, and **re-computed on every read**; a mismatch refuses the download and writes a `CRITICAL` log entry |
+| Immutability | content-addressed path (`objects/{sha[:2]}/{sha}.{ext}`) — a different file can never overwrite an object; there is **no delete method** |
+| Custody | append-only `custody[]` per object: UPLOADED → VIEWED → VERIFIED → SEALED, each with timestamp, user, role and note |
+| Segregation of duties | the uploader cannot verify their own evidence; verification requires `verify_remediation` |
+| Sealing | locking a finding or branch report seals its evidence set; nothing can be added to a locked finding |
+| Retention | `AUDIT_EVIDENCE_7Y` (default), `AUDIT_EVIDENCE_10Y`, `WORKING_PAPER_5Y`, `TRANSIENT_90D`; `retention_until` is computed and stored per object |
+| Scope | evidence inherits the branch scope of its finding; cross-district access is denied and logged |
+| Size limit | 6 MB per object (base64 JSON transport), 9 MB body cap on the endpoint |
+
+Storage backends: **Supabase Storage** private bucket `audit-evidence` (created
+automatically), or an `evidence_blobs` table for Postgres/SQLite deployments.
+
+---
+
+## 8b. Board Audit Committee / NBE pack and period locking
+
+`src/board_reports.py` + `AuditRepository.board_pack() / lock_period() / unlock_period()`.
+
+* **Periods** — `2026-Q4`, `2026-10` or `2026` are normalised to quarters; findings are
+  attributed by their engagement period month, so a pack never borrows another
+  period's findings.
+* **Pack contents** — cover page, executive summary with prior-period comparison,
+  enterprise KPI table, **audit-area × district heatmap**, branch rating
+  distribution, systemic control patterns (≥3 branches), top quantified exposures,
+  Management Action Plan ageing, NBE compliance summary, coverage/plan status,
+  governance sign-off page with the pack SHA-256.
+* **No model writes a figure** — every number comes from the register.
+* **Period locking** — the Director, CIAO or System Admin locks a period with a
+  written basis of preparation. The pack payload snapshot, its SHA-256 and the
+  .docx hash are frozen; later requests return the sealed snapshot even if new
+  findings arrive. Re-opening requires the same authority plus a written reason,
+  and both actions are appended to the hash chain under entity type `period`.
+* **Distribution** — the pack is generated in memory and streamed as
+  `Board_Audit_Committee_Report_{period}.docx`; nothing is written to a public path.
+
+---
+
 ## 9. API surface
 
 | Method | Path | Purpose |
@@ -181,7 +228,8 @@ Improvement ≥ 55 / Unsatisfactory ≥ 35 / Critical. Same evidence ⇒ same ra
 | GET/POST | `/api/tickets` | MAP register: list / create / update / verify |
 | GET | `/api/dashboard` | KPIs, coverage, ageing, recurrence clusters |
 | GET | `/api/lineage` | version chain + `verify=1` integrity check |
-| POST | `/api/seed-demo` | one-off, clearly-labelled demo dataset |
+| GET/POST | `/api/evidence` | upload (`data_base64`), list by finding, verify, detail, `?download=1` |
+| GET/POST | `/api/board-pack` | pack JSON, `format=docx`, `periods=1`, lock / unlock |
 
 All endpoints authenticate with the existing Telegram `initData` or admin
 passcode, then authorise twice (endpoint permission, then branch scope). Denials
@@ -196,8 +244,9 @@ are written to the persistent audit log as `ACCESS_DENIED`.
 `/branches` — branch register with ratings and cycle status
 `/engage ADE-002 2026-12` — open an engagement (Team Leader and above)
 
-The Mini App adds three panes: **Branches & Engagements**, **Review Queue**, and
-**Follow-Up & MAP**, plus scope fields in **Users & Access**.
+The Mini App adds four panes: **Branches & Engagements** (with an evidence drawer),
+**Review Queue**, **Follow-Up & MAP**, and **Board Pack**, plus scope fields in
+**Users & Access**.
 
 ---
 
@@ -219,8 +268,6 @@ The Mini App adds three panes: **Branches & Engagements**, **Review Queue**, and
 
 ## 12. Next increments (not in this build)
 
-* Immutable evidence objects in object storage with SHA-256 chain-of-custody
-  (today only references and hashes are stored).
 * Web identity for management/Board users (email + TOTP or Entra ID); the current
   channel is Telegram plus the admin passcode.
 * Board Audit Committee / NBE reporting pack templates and period locking.
