@@ -1050,7 +1050,8 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
             <input id="engHours" type="number" min="0" step="0.5" placeholder="Planned hours (e.g. 40)" />
             <input id="engScopeNote" type="text" placeholder="Scope note (optional)" />
           </div>
-          <div class="row" style="margin-top:9px;justify-content:flex-end;">
+          <div class="row" style="margin-top:9px;justify-content:flex-end;gap:8px;">
+            <button id="btnSeedDemo" class="sm ghost" type="button" title="Loads 3 engagements and 4 labelled demo findings — available once">🧪 Load demo dataset</button>
             <button id="btnCreateEngagement" class="gold" type="button">➕ Open Engagement</button>
           </div>
           <div id="engStatus" class="status-toast hidden"></div>
@@ -3188,6 +3189,19 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
   $("btnRefreshQueue").addEventListener("click", loadReviewQueue);
   $("btnRefreshTickets").addEventListener("click", loadTickets);
   $("btnCreateEngagement").addEventListener("click", createEngagement);
+  $("btnSeedDemo").addEventListener("click", async () => {
+    if (!confirm("Load the demonstration dataset? It creates 3 engagements and 4 findings labelled DEMO so every screen and report has data to show. It can only be loaded once.")) return;
+    const box = $("engStatus");
+    box.className = "status-toast";
+    box.textContent = "Seeding demonstration data…";
+    try {
+      const data = await regApi("/api/seed-demo", "POST", {});
+      box.textContent = `✅ Demo loaded: ${data.created.engagements} engagements, ${data.created.findings} findings.`;
+      await loadRegister();
+    } catch (e) {
+      box.textContent = `⚠️ ${e.message}`;
+    }
+  });
   $("brDistrict").addEventListener("change", renderBranches);
   $("brSearch").addEventListener("input", renderBranches);
   $("fndStatus").addEventListener("change", renderFindingRegister);
