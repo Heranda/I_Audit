@@ -1336,6 +1336,24 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
               <button id="btnCancelWebUser" class="ghost" type="button">Cancel</button>
             </div>
           </div>
+          <div id="credentialPanel" class="hidden" style="margin:10px 0;padding:12px;border:1px solid var(--gold);border-radius:12px;background:var(--gold-soft);">
+            <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div>
+                <div style="font-weight:700;color:var(--sec-title);font-size:13px;" id="credTitle">Temporary password</div>
+                <div class="reg-note" id="credEmail" style="margin-top:2px;"></div>
+              </div>
+              <button id="btnDismissCred" class="sm ghost" type="button">Close</button>
+            </div>
+            <div class="row" style="gap:8px;align-items:center;margin-top:8px;">
+              <code id="credPassword" style="flex:1;font-size:14px;letter-spacing:.06em;background:var(--surface);padding:8px 10px;border-radius:8px;border:1px solid var(--border);word-break:break-all;"></code>
+              <button id="btnCopyCred" class="sm gold" type="button">Copy</button>
+            </div>
+            <div class="reg-note" style="margin-top:8px;">
+              Hand this over privately. It is stored only as a scrypt digest, so it can never be shown again —
+              if it is lost, use <b>🔑 Reset</b> on the row to issue a new one. The officer must choose their own
+              password at first sign-in.
+            </div>
+          </div>
           <div id="webUserArea" class="muted">Loading web identities…</div>
         </div>
 
@@ -3732,6 +3750,14 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     }));
   }
 
+  function showCredentials(email, password, title = "Temporary password") {
+    $("credTitle").textContent = title;
+    $("credEmail").textContent = email;
+    $("credPassword").textContent = password;
+    $("credentialPanel").classList.remove("hidden");
+    $("credentialPanel").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   function toggleWebUserForm(show) {
     $("webUserForm").classList.toggle("hidden", !show);
     if (show) {
@@ -3756,7 +3782,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     try {
       const data = await regApi("/api/auth", "POST", body);
       const temp = data.user.temporary_password;
-      alert(`Identity created for ${data.user.email}\n\nTemporary password:\n${temp}\n\nGive it to the user privately — they must change it at first sign-in, then set up the authenticator (🔑 TOTP).`);
+      showCredentials(data.user.email, temp, `Temporary password — ${data.user.user_id}`);
       toggleWebUserForm(false);
       $("webUserEmail").value = ""; $("webUserFullName").value = "";
       $("webUserDistricts").value = ""; $("webUserBranches").value = ""; $("webUserUnit").value = "";
@@ -3805,7 +3831,7 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     if (!confirm("Reset this user's password? Every session is revoked and 2FA stays as it is.")) return;
     try {
       const data = await regApi("/api/auth", "POST", { action: "reset_password", user_id: userId });
-      alert(`New temporary password for ${data.user.email}:\n\n${data.user.temporary_password}\n\nThe user must change it at next sign-in.`);
+      showCredentials(data.user.email, data.user.temporary_password, "New temporary password (all sessions revoked)");
       await loadWebUsers();
     } catch (e) { alert(e.message); }
   }
@@ -4041,6 +4067,25 @@ ADMIN_UPLOAD_HTML = r"""<!DOCTYPE html>
     passEl.focus();
   });
 
+  $("btnCopyCred").addEventListener("click", async () => {
+    const text = $("credPassword").textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      $("btnCopyCred").textContent = "Copied ✓";
+      setTimeout(() => { $("btnCopyCred").textContent = "Copy"; }, 1800);
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents($("credPassword"));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      notice("Selected — press Ctrl/Cmd+C to copy.");
+    }
+  });
+  $("btnDismissCred").addEventListener("click", () => {
+    $("credentialPanel").classList.add("hidden");
+    $("credPassword").textContent = "";
+  });
   $("btnAddWebUser").addEventListener("click", () => toggleWebUserForm($("webUserForm").classList.contains("hidden")));
   $("btnCancelWebUser").addEventListener("click", () => toggleWebUserForm(false));
   $("btnCreateWebUser").addEventListener("click", createWebUser);
